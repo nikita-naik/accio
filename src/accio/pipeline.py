@@ -1,0 +1,61 @@
+from __future__ import annotations
+
+import argparse
+from datetime import date
+from pathlib import Path
+
+from accio.applications_log import read_application_log
+from accio.config import TargetConfig, load_targets
+from accio.dedup import filter_already_applied
+from accio.models import JobPosting
+from accio.scoring import ScoredPosting, rank_postings
+from accio.sourcing.greenhouse import fetch_greenhouse_jobs
+from accio.sourcing.lever import fetch_lever_jobs
+
+
+def fetch_all_postings(targets: TargetConfig) -> list[JobPosting]:
+    postings: list[JobPosting] = []
+    for company in targets.companies:
+        if company.greenhouse_board_token:
+            postings.extend(
+                fetch_greenhouse_jobs(company.name, company.greenhouse_board_token)
+            )
+        if company.lever_slug:
+            postings.extend(fetch_lever_jobs(company.name, company.lever_slug))
+    return postings
+
+
+def run_pipeline(
+    targets_path: Path,
+    log_path: Path,
+    today: date | None = None,
+) -> list[ScoredPosting]:
+    today = today or date.today()
+    targets = load_targets(targets_path)
+    postings = fetch_all_postings(targets)
+    log = read_application_log(log_path)
+    fresh_postings = filter_already_applied(postings, log)
+    return rank_postings(fresh_postings, targets, today)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Rank today's candidate roles")
+    parser.add_argument("--targets", type=Path, default=Path("data/targets.yaml"))
+    parser.add_argument(
+        "--log", type=Path, default=Path("data/applications_log.csv")
+    )
+    parser.add_argument("--top", type=int, default=5)
+    args = parser.parse_args()
+
+    ranked = run_pipeline(args.targets, args.log)
+    for scored in ranked[: args.top]:
+        print(
+            f"{scored.score:+.1f}  {scored.posting.company} — "
+            f"{scored.posting.title}  ({scored.posting.location})"
+        )
+        for reason in scored.reasons:
+            print(f"    {reason}")
+
+
+if __name__ == "__main__":
+    main()
