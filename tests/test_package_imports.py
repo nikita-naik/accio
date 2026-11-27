@@ -1,4 +1,4 @@
-import erised
+import accio
 
 def test_package_is_importable():
-    assert erised is not None
+    assert accio is not None

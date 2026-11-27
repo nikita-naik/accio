@@ -1,11 +1,11 @@
-# Erised — Core Loop Design
+# Accio — Core Loop Design
 
 **Date:** 2026-11-27
 **Status:** Approved for planning
 
 ## Background
 
-Erised is an agentic system to help the user land a role at a better company than
+Accio is an agentic system to help the user land a role at a better company than
 their current one. The full vision is a
 "job-search operating system" with four sub-projects, built in order:
 
@@ -54,9 +54,9 @@ This spec covers **Core Loop only**. Phases 2-4 are explicitly out of scope here
   itself, but only ever after per-application iMessage approval — never
   unattended. Chosen over "agent fills, you click" and email-only approaches.
 - **Tracking storage**: the existing Google Sheet application-history log, not a new
-  local store. Erised appends new rows; it never edits or deletes existing ones.
+  local store. Accio appends new rows; it never edits or deletes existing ones.
 - **Repo/data separation**: the user intends to eventually open-source the
-  Erised codebase on GitHub and reference it in job applications. To keep
+  Accio codebase on GitHub and reference it in job applications. To keep
   personal data out of git history from the start (rather than scrubbing it
   later), the project splits into a tracked **code** tree (sourcing/scoring/
   tailoring logic, config schema, docs) and a gitignored **`data/`** directory
@@ -69,15 +69,15 @@ This spec covers **Core Loop only**. Phases 2-4 are explicitly out of scope here
   the agentic architecture and human-approval gate, rather than "bypasses
   application screening") is a positioning decision for the user to make
   later — not a technical requirement of this spec.
-- **Erised has its own iMessage persona**: a second, dedicated Apple ID (email
+- **Accio has its own iMessage persona**: a second, dedicated Apple ID (email
   only, no phone number needed) configured as an alternate "send from" address
-  in Messages.app on this Mac, saved as a contact named "Erised" (with a photo)
+  in Messages.app on this Mac, saved as a contact named "Accio" (with a photo)
   on the user's phone. Messages arrive as their own contact/thread, not a
   self-text.
 
 ## Architecture & Daily Flow
 
-Erised runs **locally on this Mac**, not in the cloud — both the iMessage step
+Accio runs **locally on this Mac**, not in the cloud — both the iMessage step
 and browser-based submission require a machine the user is logged into. A
 `launchd` job (macOS's native scheduler) triggers one run per day. Each run:
 
@@ -100,11 +100,11 @@ and browser-based submission require a machine the user is logged into. A
    resume as a style exemplar.
 5. **Package & send** — company, title, posting link, why it was picked, and
    all generated materials (resume, cover letter, question answers), sent via
-   iMessage from the dedicated Erised identity.
+   iMessage from the dedicated Accio identity.
 6. **Wait for reply** — approve, reject, or request changes. On reject,
-   Erised re-tailors and re-packages the next-best scored candidate from that
+   Accio re-tailors and re-packages the next-best scored candidate from that
    day's pool and sends it for approval; this repeats until something is
-   approved or the day's pool is exhausted, at which point Erised notifies the
+   approved or the day's pool is exhausted, at which point Accio notifies the
    user that nothing went out that day. Ambiguous replies get a clarifying
    follow-up rather than a guess.
 7. **Submit on approval** — browser automation (Playwright) fills the form
@@ -129,7 +129,7 @@ and browser-based submission require a machine the user is logged into. A
 - **`tailoring/`** — generates resume, cover letter, and custom-question
   answers from the resume corpus, timeline sheet, and founder thesis doc.
 - **`messaging/`** — AppleScript-driven Messages.app integration: sends from
-  the dedicated Erised Apple ID, parses approve/reject/edit replies.
+  the dedicated Accio Apple ID, parses approve/reject/edit replies.
 - **`submission/`** — Playwright-based browser automation per ATS type: fills
   all form fields (including custom questions), attaches materials, submits
   after approval.
@@ -151,7 +151,7 @@ and browser-based submission require a machine the user is logged into. A
   Google Sheet log (historical + new rows) before a candidate is ever
   presented.
 - **Sheet write safety** — append-only; existing rows are never edited or
-  deleted by Erised.
+  deleted by Accio.
 
 ## Testing
 

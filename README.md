@@ -1,4 +1,4 @@
-# Erised
+# Accio
 
 An agentic job-search pipeline. See `docs/superpowers/specs/` for design
 and `docs/superpowers/plans/` for implementation plans.
@@ -10,4 +10,4 @@ and `docs/superpowers/plans/` for implementation plans.
 
 ## Usage
 
-    python -m erised.pipeline --targets data/targets.yaml --log data/applications_log.csv
+    python -m accio.pipeline --targets data/targets.yaml --log data/applications_log.csv

@@ -1,6 +1,6 @@
 from pathlib import Path
 import pytest
-from erised.config import load_targets, ConfigError
+from accio.config import load_targets, ConfigError
 
 VALID_YAML = """
 companies:

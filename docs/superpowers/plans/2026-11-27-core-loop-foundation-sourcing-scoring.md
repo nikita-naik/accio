@@ -1,4 +1,4 @@
-# Erised Core Loop — Foundation, Sourcing & Scoring Implementation Plan
+# Accio Core Loop — Foundation, Sourcing & Scoring Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -6,7 +6,7 @@
 target companies, filters out roles already applied to, scores/ranks the
 remainder, and prints today's top candidates with score rationale.
 
-**Architecture:** A small Python package (`erised`) with pure, independently
+**Architecture:** A small Python package (`accio`) with pure, independently
 testable modules wired together by a `pipeline.py` orchestrator exposed as a
 CLI. External I/O (HTTP fetches) is injected via optional callables so core
 logic is unit-testable without network access.
@@ -40,19 +40,19 @@ installed editable (`pip install -e ".[dev]"`).
 
 **Files:**
 - Create: `pyproject.toml`
-- Create: `src/erised/__init__.py`
+- Create: `src/accio/__init__.py`
 - Create: `README.md`
 - Create: `tests/__init__.py`
 - Test: `tests/test_package_imports.py`
 
 **Interfaces:**
-- Produces: an installable `erised` package importable as `import erised`.
+- Produces: an installable `accio` package importable as `import accio`.
 
 - [ ] **Step 1: Create `pyproject.toml`**
 
 ```toml
 [project]
-name = "erised"
+name = "accio"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
@@ -77,18 +77,18 @@ testpaths = ["tests"]
 - [ ] **Step 2: Create empty package/test `__init__.py` files**
 
 ```bash
-mkdir -p src/erised tests
-touch src/erised/__init__.py tests/__init__.py
+mkdir -p src/accio tests
+touch src/accio/__init__.py tests/__init__.py
 ```
 
 - [ ] **Step 3: Write the failing smoke test**
 
 ```python
 # tests/test_package_imports.py
-import erised
+import accio
 
 def test_package_is_importable():
-    assert erised is not None
+    assert accio is not None
 ```
 
 - [ ] **Step 4: Install the package editable and run the test**
@@ -105,7 +105,7 @@ superseded by "installing is the thing being verified").
 - [ ] **Step 5: Create a minimal `README.md`**
 
 ```markdown
-# Erised
+# Accio
 
 An agentic job-search pipeline. See `docs/superpowers/specs/` for design
 and `docs/superpowers/plans/` for implementation plans.
@@ -117,14 +117,14 @@ and `docs/superpowers/plans/` for implementation plans.
 
 ## Usage
 
-    python -m erised.pipeline --targets data/targets.yaml --log data/applications_log.csv
+    python -m accio.pipeline --targets data/targets.yaml --log data/applications_log.csv
 ```
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add pyproject.toml README.md src/erised/__init__.py tests/__init__.py tests/test_package_imports.py
-git commit -m "Scaffold erised Python package"
+git add pyproject.toml README.md src/accio/__init__.py tests/__init__.py tests/test_package_imports.py
+git commit -m "Scaffold accio Python package"
 ```
 
 ---
@@ -132,7 +132,7 @@ git commit -m "Scaffold erised Python package"
 ### Task 2: Config schema and loader
 
 **Files:**
-- Create: `src/erised/config.py`
+- Create: `src/accio/config.py`
 - Create: `data/.example/targets.yaml`
 - Test: `tests/test_config.py`
 
@@ -148,7 +148,7 @@ git commit -m "Scaffold erised Python package"
 # tests/test_config.py
 from pathlib import Path
 import pytest
-from erised.config import load_targets, ConfigError
+from accio.config import load_targets, ConfigError
 
 VALID_YAML = """
 companies:
@@ -200,10 +200,10 @@ def test_load_targets_minimum_compensation_optional(tmp_path: Path):
 - [ ] **Step 2: Run tests to verify they fail**
 
 Run: `pytest tests/test_config.py -v`
-Expected: FAIL with `ModuleNotFoundError` or `ImportError` (`erised.config`
+Expected: FAIL with `ModuleNotFoundError` or `ImportError` (`accio.config`
 doesn't exist yet).
 
-- [ ] **Step 3: Implement `src/erised/config.py`**
+- [ ] **Step 3: Implement `src/accio/config.py`**
 
 ```python
 from __future__ import annotations
@@ -295,7 +295,7 @@ minimum_compensation: 150000
 - [ ] **Step 6: Commit**
 
 ```bash
-git add src/erised/config.py tests/test_config.py data/.example/targets.yaml
+git add src/accio/config.py tests/test_config.py data/.example/targets.yaml
 git commit -m "Add target config schema and loader"
 ```
 
@@ -304,7 +304,7 @@ git commit -m "Add target config schema and loader"
 ### Task 3: Job posting data model
 
 **Files:**
-- Create: `src/erised/models.py`
+- Create: `src/accio/models.py`
 - Test: `tests/test_models.py`
 
 **Interfaces:**
@@ -316,7 +316,7 @@ git commit -m "Add target config schema and loader"
 ```python
 # tests/test_models.py
 from datetime import date
-from erised.models import JobPosting
+from accio.models import JobPosting
 
 def test_job_posting_holds_expected_fields():
     posting = JobPosting(
@@ -338,7 +338,7 @@ def test_job_posting_holds_expected_fields():
 Run: `pytest tests/test_models.py -v`
 Expected: FAIL with `ModuleNotFoundError`
 
-- [ ] **Step 3: Implement `src/erised/models.py`**
+- [ ] **Step 3: Implement `src/accio/models.py`**
 
 ```python
 from __future__ import annotations
@@ -367,7 +367,7 @@ Expected: PASS
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/erised/models.py tests/test_models.py
+git add src/accio/models.py tests/test_models.py
 git commit -m "Add JobPosting data model"
 ```
 
@@ -376,8 +376,8 @@ git commit -m "Add JobPosting data model"
 ### Task 4: Greenhouse sourcing fetcher
 
 **Files:**
-- Create: `src/erised/sourcing/__init__.py`
-- Create: `src/erised/sourcing/greenhouse.py`
+- Create: `src/accio/sourcing/__init__.py`
+- Create: `src/accio/sourcing/greenhouse.py`
 - Test: `tests/test_sourcing_greenhouse.py`
 
 **Interfaces:**
@@ -389,7 +389,7 @@ git commit -m "Add JobPosting data model"
 
 ```python
 # tests/test_sourcing_greenhouse.py
-from erised.sourcing.greenhouse import fetch_greenhouse_jobs
+from accio.sourcing.greenhouse import fetch_greenhouse_jobs
 
 def test_fetch_greenhouse_jobs_maps_fields():
     fake_response = {
@@ -456,10 +456,10 @@ def test_fetch_greenhouse_jobs_requests_correct_url(monkeypatch):
 Run: `pytest tests/test_sourcing_greenhouse.py -v`
 Expected: FAIL with `ModuleNotFoundError`
 
-- [ ] **Step 3: Implement `src/erised/sourcing/__init__.py` (empty) and `src/erised/sourcing/greenhouse.py`**
+- [ ] **Step 3: Implement `src/accio/sourcing/__init__.py` (empty) and `src/accio/sourcing/greenhouse.py`**
 
 ```python
-# src/erised/sourcing/greenhouse.py
+# src/accio/sourcing/greenhouse.py
 from __future__ import annotations
 
 from datetime import date, datetime
@@ -467,7 +467,7 @@ from typing import Callable
 
 import requests
 
-from erised.models import JobPosting
+from accio.models import JobPosting
 
 GREENHOUSE_URL = "https://boards-api.greenhouse.io/v1/boards/{board_token}/jobs?content=true"
 
@@ -518,7 +518,7 @@ Expected: PASS (3 tests)
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/erised/sourcing/__init__.py src/erised/sourcing/greenhouse.py tests/test_sourcing_greenhouse.py
+git add src/accio/sourcing/__init__.py src/accio/sourcing/greenhouse.py tests/test_sourcing_greenhouse.py
 git commit -m "Add Greenhouse sourcing fetcher"
 ```
 
@@ -527,7 +527,7 @@ git commit -m "Add Greenhouse sourcing fetcher"
 ### Task 5: Lever sourcing fetcher
 
 **Files:**
-- Create: `src/erised/sourcing/lever.py`
+- Create: `src/accio/sourcing/lever.py`
 - Test: `tests/test_sourcing_lever.py`
 
 **Interfaces:**
@@ -539,7 +539,7 @@ git commit -m "Add Greenhouse sourcing fetcher"
 
 ```python
 # tests/test_sourcing_lever.py
-from erised.sourcing.lever import fetch_lever_jobs
+from accio.sourcing.lever import fetch_lever_jobs
 
 def test_fetch_lever_jobs_maps_fields():
     fake_response = [
@@ -593,7 +593,7 @@ def test_fetch_lever_jobs_requests_correct_url():
 Run: `pytest tests/test_sourcing_lever.py -v`
 Expected: FAIL with `ModuleNotFoundError`
 
-- [ ] **Step 3: Implement `src/erised/sourcing/lever.py`**
+- [ ] **Step 3: Implement `src/accio/sourcing/lever.py`**
 
 ```python
 from __future__ import annotations
@@ -603,7 +603,7 @@ from typing import Callable
 
 import requests
 
-from erised.models import JobPosting
+from accio.models import JobPosting
 
 LEVER_URL = "https://api.lever.co/v0/postings/{company_slug}?mode=json"
 
@@ -653,7 +653,7 @@ Expected: PASS (3 tests)
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/erised/sourcing/lever.py tests/test_sourcing_lever.py
+git add src/accio/sourcing/lever.py tests/test_sourcing_lever.py
 git commit -m "Add Lever sourcing fetcher"
 ```
 
@@ -662,7 +662,7 @@ git commit -m "Add Lever sourcing fetcher"
 ### Task 6: Applications log reader (CSV)
 
 **Files:**
-- Create: `src/erised/applications_log.py`
+- Create: `src/accio/applications_log.py`
 - Create: `data/.example/applications_log.csv`
 - Test: `tests/test_applications_log.py`
 
@@ -682,7 +682,7 @@ logging plan.
 ```python
 # tests/test_applications_log.py
 from pathlib import Path
-from erised.applications_log import read_application_log
+from accio.applications_log import read_application_log
 
 CSV_CONTENT = (
     "Title,Company,Application Status,Date Applied,Department,"
@@ -720,7 +720,7 @@ def test_read_application_log_empty_file_returns_empty_list(tmp_path: Path):
 Run: `pytest tests/test_applications_log.py -v`
 Expected: FAIL with `ModuleNotFoundError`
 
-- [ ] **Step 3: Implement `src/erised/applications_log.py`**
+- [ ] **Step 3: Implement `src/accio/applications_log.py`**
 
 ```python
 from __future__ import annotations
@@ -774,7 +774,7 @@ Example Role,Example Co,Rejected,01/01/2026,Engineering,£100k,London
 - [ ] **Step 6: Commit**
 
 ```bash
-git add src/erised/applications_log.py tests/test_applications_log.py data/.example/applications_log.csv
+git add src/accio/applications_log.py tests/test_applications_log.py data/.example/applications_log.csv
 git commit -m "Add applications log CSV reader"
 ```
 
@@ -783,7 +783,7 @@ git commit -m "Add applications log CSV reader"
 ### Task 7: Dedup filter
 
 **Files:**
-- Create: `src/erised/dedup.py`
+- Create: `src/accio/dedup.py`
 - Test: `tests/test_dedup.py`
 
 **Interfaces:**
@@ -795,9 +795,9 @@ git commit -m "Add applications log CSV reader"
 
 ```python
 # tests/test_dedup.py
-from erised.applications_log import LoggedApplication
-from erised.dedup import filter_already_applied
-from erised.models import JobPosting
+from accio.applications_log import LoggedApplication
+from accio.dedup import filter_already_applied
+from accio.models import JobPosting
 
 def _posting(company: str, title: str) -> JobPosting:
     return JobPosting(
@@ -849,13 +849,13 @@ def test_empty_log_keeps_all_postings():
 Run: `pytest tests/test_dedup.py -v`
 Expected: FAIL with `ModuleNotFoundError`
 
-- [ ] **Step 3: Implement `src/erised/dedup.py`**
+- [ ] **Step 3: Implement `src/accio/dedup.py`**
 
 ```python
 from __future__ import annotations
 
-from erised.applications_log import LoggedApplication
-from erised.models import JobPosting
+from accio.applications_log import LoggedApplication
+from accio.models import JobPosting
 
 
 def filter_already_applied(
@@ -885,7 +885,7 @@ Expected: PASS (3 tests)
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/erised/dedup.py tests/test_dedup.py
+git add src/accio/dedup.py tests/test_dedup.py
 git commit -m "Add dedup filter against applications log"
 ```
 
@@ -894,7 +894,7 @@ git commit -m "Add dedup filter against applications log"
 ### Task 8: Scoring engine
 
 **Files:**
-- Create: `src/erised/scoring.py`
+- Create: `src/accio/scoring.py`
 - Test: `tests/test_scoring.py`
 
 **Interfaces:**
@@ -911,9 +911,9 @@ git commit -m "Add dedup filter against applications log"
 # tests/test_scoring.py
 from datetime import date
 
-from erised.config import CompanyTarget, TargetConfig
-from erised.models import JobPosting
-from erised.scoring import rank_postings, score_posting
+from accio.config import CompanyTarget, TargetConfig
+from accio.models import JobPosting
+from accio.scoring import rank_postings, score_posting
 
 
 def _targets() -> TargetConfig:
@@ -1015,7 +1015,7 @@ def test_reasons_are_human_readable_strings():
 Run: `pytest tests/test_scoring.py -v`
 Expected: FAIL with `ModuleNotFoundError`
 
-- [ ] **Step 3: Implement `src/erised/scoring.py`**
+- [ ] **Step 3: Implement `src/accio/scoring.py`**
 
 ```python
 from __future__ import annotations
@@ -1024,8 +1024,8 @@ import re
 from dataclasses import dataclass
 from datetime import date
 
-from erised.config import TargetConfig
-from erised.models import JobPosting
+from accio.config import TargetConfig
+from accio.models import JobPosting
 
 SENIORITY_LADDER = [
     "associate", "analyst", "specialist",
@@ -1184,7 +1184,7 @@ Expected: PASS (4 tests)
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/erised/scoring.py tests/test_scoring.py
+git add src/accio/scoring.py tests/test_scoring.py
 git commit -m "Add scoring/ranking engine"
 ```
 
@@ -1193,7 +1193,7 @@ git commit -m "Add scoring/ranking engine"
 ### Task 9: Pipeline CLI wiring
 
 **Files:**
-- Create: `src/erised/pipeline.py`
+- Create: `src/accio/pipeline.py`
 - Test: `tests/test_pipeline.py`
 - Modify: `README.md:usage section` (already correct from Task 1 — verify it
   matches the final CLI flags)
@@ -1213,8 +1213,8 @@ git commit -m "Add scoring/ranking engine"
 from datetime import date
 from pathlib import Path
 
-import erised.pipeline as pipeline_module
-from erised.models import JobPosting
+import accio.pipeline as pipeline_module
+from accio.models import JobPosting
 
 TARGETS_YAML = """
 companies:
@@ -1274,7 +1274,7 @@ def test_run_pipeline_dedupes_and_ranks(tmp_path: Path, monkeypatch):
 
 
 def test_fetch_all_postings_calls_correct_source_per_company(monkeypatch):
-    from erised.config import CompanyTarget, TargetConfig
+    from accio.config import CompanyTarget, TargetConfig
 
     calls = []
 
@@ -1308,7 +1308,7 @@ def test_fetch_all_postings_calls_correct_source_per_company(monkeypatch):
 Run: `pytest tests/test_pipeline.py -v`
 Expected: FAIL with `ModuleNotFoundError`
 
-- [ ] **Step 3: Implement `src/erised/pipeline.py`**
+- [ ] **Step 3: Implement `src/accio/pipeline.py`**
 
 ```python
 from __future__ import annotations
@@ -1317,13 +1317,13 @@ import argparse
 from datetime import date
 from pathlib import Path
 
-from erised.applications_log import read_application_log
-from erised.config import TargetConfig, load_targets
-from erised.dedup import filter_already_applied
-from erised.models import JobPosting
-from erised.scoring import ScoredPosting, rank_postings
-from erised.sourcing.greenhouse import fetch_greenhouse_jobs
-from erised.sourcing.lever import fetch_lever_jobs
+from accio.applications_log import read_application_log
+from accio.config import TargetConfig, load_targets
+from accio.dedup import filter_already_applied
+from accio.models import JobPosting
+from accio.scoring import ScoredPosting, rank_postings
+from accio.sourcing.greenhouse import fetch_greenhouse_jobs
+from accio.sourcing.lever import fetch_lever_jobs
 
 
 def fetch_all_postings(targets: TargetConfig) -> list[JobPosting]:
@@ -1387,7 +1387,7 @@ Expected: all tests across every task PASS
 - [ ] **Step 6: Commit**
 
 ```bash
-git add src/erised/pipeline.py tests/test_pipeline.py
+git add src/accio/pipeline.py tests/test_pipeline.py
 git commit -m "Wire sourcing, dedup, and scoring into pipeline CLI"
 ```
 
@@ -1400,7 +1400,7 @@ To actually run this against real data: copy `data/.example/targets.yaml` to
 real tracking sheet to `data/applications_log.csv`. Then:
 
 ```bash
-python -m erised.pipeline --targets data/targets.yaml --log data/applications_log.csv
+python -m accio.pipeline --targets data/targets.yaml --log data/applications_log.csv
 ```
 
 This prints ranked candidates but does nothing else yet — no tailoring, no

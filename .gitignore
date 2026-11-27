@@ -5,3 +5,5 @@ data/
 *.pem
 *credentials*.json
 .DS_Store
+__pycache__/
+*.egg-info/
