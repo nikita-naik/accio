@@ -75,6 +75,7 @@ def score_posting(
         f"domain preference: {domain_score:+.1f}",
         f"historical conversion signal: {bootstrap_score:+.1f}",
         f"freshness: {freshness_score:+.1f}",
+        f"compensation: {compensation_score:+.1f}",
     ]
     return ScoredPosting(posting=posting, score=total, reasons=reasons)
 
@@ -118,7 +119,11 @@ def _matches_any(value: str, candidates: list[str]) -> bool:
 
 def _keyword_score(text: str, weights: dict[str, float]) -> float:
     lowered = text.casefold()
-    return sum(weight for keyword, weight in weights.items() if keyword in lowered)
+    matching_weights = [
+        weight for keyword, weight in weights.items()
+        if re.search(rf'\b{re.escape(keyword)}\b', lowered)
+    ]
+    return max(matching_weights) if matching_weights else 0.0
 
 
 def _freshness_score(posted_date: date | None, today: date) -> float:
