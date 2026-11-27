@@ -177,3 +177,45 @@ def test_main_exits_cleanly_with_actionable_message_when_targets_missing(
     assert captured.err.strip() != ""
     assert "targets.yaml" in captured.err
     assert "example" in captured.err.lower()
+
+
+def test_main_exits_cleanly_when_applications_log_missing_required_column(
+    tmp_path, monkeypatch, capsys
+):
+    """read_application_log (Fix 7) raises a plain ValueError when the CSV
+    is missing a required column -- e.g. someone's spreadsheet export drops
+    "Location". ValueError is not a ConfigError/OSError, so main()'s except
+    tuple must also catch ValueError or this crashes with a bare traceback
+    instead of the actionable stderr message + exit(1) Fix 4 promised for
+    exactly this kind of user-facing config/data problem."""
+    targets_path = tmp_path / "targets.yaml"
+    targets_path.write_text(TARGETS_YAML)
+
+    log_path = tmp_path / "applications_log.csv"
+    log_path.write_text(
+        # Missing the "Location" column entirely.
+        "Title,Company,Application Status,Date Applied,Department,"
+        "Proposed Compensation\n"
+        "Example Role,Example Co,Rejected,01/01/2026,Engineering,£100k\n"
+    )
+
+    # Avoid real network calls -- the point of this test is the
+    # applications_log ValueError, not sourcing.
+    monkeypatch.setattr(
+        pipeline_module, "fetch_greenhouse_jobs", lambda *a, **k: []
+    )
+    monkeypatch.setattr(pipeline_module, "fetch_lever_jobs", lambda *a, **k: [])
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["accio", "--targets", str(targets_path), "--log", str(log_path)],
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        pipeline_module.main()
+
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.err.strip() != ""
+    assert "missing expected columns" in captured.err

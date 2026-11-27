@@ -74,7 +74,7 @@ def main() -> None:
 
     try:
         ranked = run_pipeline(args.targets, args.log)
-    except (ConfigError, OSError) as exc:
+    except (ConfigError, OSError, ValueError) as exc:
         print(
             f"Could not run the pipeline: {exc}\n"
             f"If {args.targets} doesn't exist yet, copy "
