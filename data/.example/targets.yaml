@@ -1,0 +1,19 @@
+# Copy to data/targets.yaml and fill in your real targets.
+# Find greenhouse_board_token by visiting https://boards.greenhouse.io/<token>
+# Find lever_slug by visiting https://jobs.lever.co/<slug>
+companies:
+  - name: Example AI Co
+    greenhouse_board_token: examplecompany
+  - name: Example Labs
+    lever_slug: examplelabs
+locations:
+  - London
+  - New York City
+  - Remote
+titles:
+  - Solutions Architect
+  - Deployment Strategist
+departments:
+  - Solutions
+  - GTM
+minimum_compensation: 150000
