@@ -18,16 +18,16 @@ def _logged(company: str, title: str) -> LoggedApplication:
         title=title,
         company=company,
         status="Rejected",
-        date_applied="24/03/2026",
+        date_applied="01/01/2026",
         department="",
         compensation="",
         location="",
     )
 
 def test_filters_out_postings_already_in_log():
-    log = [_logged("Fyxer", "Lead Data Scientist")]
+    log = [_logged("Example Co", "Example Role")]
     postings = [
-        _posting("Fyxer", "Lead Data Scientist"),
+        _posting("Example Co", "Example Role"),
         _posting("Anthropic", "Solutions Architect"),
     ]
 
@@ -36,8 +36,8 @@ def test_filters_out_postings_already_in_log():
     assert [p.company for p in remaining] == ["Anthropic"]
 
 def test_matching_is_case_insensitive_and_whitespace_tolerant():
-    log = [_logged("fyxer", "lead data scientist")]
-    postings = [_posting("  Fyxer  ", "Lead Data Scientist")]
+    log = [_logged("example co", "example role")]
+    postings = [_posting("  Example Co  ", "Example Role")]
 
     assert filter_already_applied(postings, log) == []
 

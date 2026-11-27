@@ -49,5 +49,6 @@ token or Lever slug) and preferences; export your tracking spreadsheet to
 
     python -m accio.pipeline --targets data/targets.yaml --log data/applications_log.csv
 
-Prints today's ranked candidate roles with score rationale. Nothing is
+Prints today's ranked candidate roles with score rationale. Add `--top N`
+to control how many ranked candidates are printed (default 5). Nothing is
 tailored, messaged, or submitted yet — that's upcoming work.
