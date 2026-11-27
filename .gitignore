@@ -1,5 +1,5 @@
 # Personal data — never commit. See docs/superpowers/specs/2026-11-27-core-loop-design.md
-data/
+data/*
 !data/.example/
 .env
 *.pem
