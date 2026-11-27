@@ -55,6 +55,20 @@ This spec covers **Core Loop only**. Phases 2-4 are explicitly out of scope here
   unattended. Chosen over "agent fills, you click" and email-only approaches.
 - **Tracking storage**: the existing Google Sheet application-history log, not a new
   local store. Erised appends new rows; it never edits or deletes existing ones.
+- **Repo/data separation**: the user intends to eventually open-source the
+  Erised codebase on GitHub and reference it in job applications. To keep
+  personal data out of git history from the start (rather than scrubbing it
+  later), the project splits into a tracked **code** tree (sourcing/scoring/
+  tailoring logic, config schema, docs) and a gitignored **`data/`** directory
+  holding anything personal: the actual `targets.yaml` contents, local copies
+  of the resume corpus, cached sourcing results, and any credentials (Google
+  Sheets API, ATS logins). `data/` is never committed; a `data/.example/`
+  subtree with placeholder/dummy content ships in git instead, so the public
+  repo is runnable by anyone without exposing the user's real information.
+  Separately, how the project is *framed* in applications (e.g. emphasizing
+  the agentic architecture and human-approval gate, rather than "bypasses
+  application screening") is a positioning decision for the user to make
+  later — not a technical requirement of this spec.
 - **Erised has its own iMessage persona**: a second, dedicated Apple ID (email
   only, no phone number needed) configured as an alternate "send from" address
   in Messages.app on this Mac, saved as a contact named "Erised" (with a photo)
