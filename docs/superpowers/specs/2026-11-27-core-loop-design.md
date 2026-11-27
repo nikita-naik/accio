@@ -46,6 +46,18 @@ This spec covers **Core Loop only**. Phases 2-4 are explicitly out of scope here
   Company stability/caliber was explicitly **not** selected as a ranking factor.
 - **No-match handling**: the quality bar lowers rather than skipping a day —
   at least one application goes out daily.
+- **Multiple eligible roles on one day**: scoring still ranks the full
+  day's eligible pool, but only the top pick is tailored and submitted — one
+  application a day is a ceiling, not just a floor. Sourcing/scoring always
+  recomputes fresh each day (no stale cached scores carried forward). If more
+  than one role clears the quality bar meaningfully (not just the single top
+  pick), Accio flags this to the user via iMessage and asks them to choose,
+  per surfaced role: submit it today, or store it in a backlog. Backlogged
+  roles persist across days independently of the daily freshness-decay
+  scoring, so a strong match doesn't silently fall through the cracks just
+  for not being picked the day it was found. This is implemented in the
+  messaging/submission plan (not Core Loop's foundation plan, which ends at
+  printing a ranked list — no iMessage interaction yet).
 - **Job sources**: ATS job boards (Greenhouse/Lever/Ashby public job data) and
   target companies' own career pages. LinkedIn Jobs and third-party aggregator
   APIs were explicitly excluded (LinkedIn scraping carries high ToS/account-risk;
