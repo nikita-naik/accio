@@ -34,6 +34,14 @@ HISTORICAL_BOOTSTRAP_KEYWORDS: dict[str, float] = {
 }
 
 
+def _contains_word(text: str, phrase: str) -> bool:
+    # Casefold both sides: callers pass already-lowercase keywords (domain/
+    # seniority dict keys) but also arbitrary-case config values (company
+    # names, locations, titles), so the phrase must be folded too or a
+    # mixed-case phrase like "Anthropic" would never match folded text.
+    return re.search(rf"\b{re.escape(phrase.casefold())}\b", text.casefold()) is not None
+
+
 @dataclass(frozen=True)
 class ScoredPosting:
     posting: JobPosting
@@ -50,9 +58,15 @@ def score_posting(
     text = f"{posting.title} {posting.department}"
 
     list_score = _list_match_score(posting, targets)
-    seniority_delta = _seniority_level(posting.title) - _seniority_level(
-        current_seniority_keyword
-    )
+    title_level = _seniority_level(posting.title)
+    if title_level is None:
+        # No ladder keyword in the title at all (e.g. a plain "Solutions
+        # Architect") is an unknown step, not evidence of a junior step --
+        # treat it as neutral rather than penalizing it against the baseline.
+        seniority_delta = 0
+    else:
+        baseline_level = _seniority_level(current_seniority_keyword) or 0
+        seniority_delta = title_level - baseline_level
     domain_score = _keyword_score(text, DOMAIN_PREFERENCE_KEYWORDS)
     bootstrap_score = _keyword_score(text, HISTORICAL_BOOTSTRAP_KEYWORDS)
     freshness_score = _freshness_score(posting.posted_date, today)
@@ -89,11 +103,10 @@ def rank_postings(
     return sorted(scored, key=lambda item: item.score, reverse=True)
 
 
-def _seniority_level(title: str) -> int:
-    lowered = title.casefold()
-    level = 0
+def _seniority_level(title: str) -> int | None:
+    level = None
     for index, keyword in enumerate(SENIORITY_LADDER):
-        if keyword in lowered:
+        if _contains_word(title, keyword):
             level = index
     return level
 
@@ -101,6 +114,12 @@ def _seniority_level(title: str) -> int:
 def _list_match_score(posting: JobPosting, targets: TargetConfig) -> float:
     score = 0.0
     company_names = [company.name for company in targets.companies]
+    # Every sourced posting's company comes directly from this same target
+    # company list (Greenhouse/Lever fetches are keyed off it), so this check
+    # always matches today -- it's a constant, not yet a real discriminator.
+    # It becomes meaningful once non-target-company sourcing (similarity
+    # expansion / market scan, a later plan) introduces postings whose
+    # company isn't guaranteed to be in this list.
     if _matches_any(posting.company, company_names):
         score += 3.0
     if _matches_any(posting.location, targets.locations):
@@ -113,17 +132,20 @@ def _list_match_score(posting: JobPosting, targets: TargetConfig) -> float:
 
 
 def _matches_any(value: str, candidates: list[str]) -> bool:
-    lowered = value.casefold()
-    return any(candidate.casefold() in lowered for candidate in candidates)
+    return any(_contains_word(value, candidate) for candidate in candidates)
 
 
 def _keyword_score(text: str, weights: dict[str, float]) -> float:
-    lowered = text.casefold()
-    matching_weights = [
+    matched = [
         weight for keyword, weight in weights.items()
-        if re.search(rf'\b{re.escape(keyword)}\b', lowered)
+        if _contains_word(text, keyword)
     ]
-    return max(matching_weights) if matching_weights else 0.0
+    rewards = [w for w in matched if w > 0]
+    penalties = [w for w in matched if w < 0]
+    # Rewards take the max (overlapping positive keywords don't stack), but
+    # penalties are summed in separately so a negative/penalty keyword is
+    # never cancelled out by an unrelated positive match in the same text.
+    return (max(rewards) if rewards else 0.0) + sum(penalties)
 
 
 def _freshness_score(posted_date: date | None, today: date) -> float:
@@ -139,6 +161,9 @@ def _freshness_score(posted_date: date | None, today: date) -> float:
     return -1.0
 
 
+# Wired but dormant: no Greenhouse/Lever fetcher currently populates
+# JobPosting.compensation_text, so this always returns 0.0 on real data until
+# a future sourcing plan adds real compensation-data extraction.
 def _compensation_score(
     compensation_text: str | None, minimum_compensation: int | None
 ) -> float:

@@ -159,6 +159,96 @@ def test_overlapping_keywords_take_max_not_sum():
     assert bootstrap_score == 4.0, f"Expected bootstrap score 4.0 (max), got {bootstrap_score}"
 
 
+def test_penalty_keyword_does_not_get_cancelled_by_positive_keyword():
+    """Negative/penalty keywords must not be cancelled by a positive match in
+    the same text. "Senior Advertising Solutions Architect" matches both
+    "advertising" (-2.0) and "solutions" (3.0) in DOMAIN_PREFERENCE_KEYWORDS;
+    the penalty must still drag the score down relative to a clean
+    "Solutions Architect" title with no penalty keyword."""
+    targets = _targets()
+    today = date(2026, 11, 27)
+
+    penalized = JobPosting(
+        source="greenhouse", company="Anthropic",
+        title="Senior Advertising Solutions Architect",
+        department="Solutions", location="London",
+        url="https://example.com/penalized", posted_date=date(2026, 11, 26),
+    )
+    clean = JobPosting(
+        source="greenhouse", company="Anthropic", title="Solutions Architect",
+        department="Solutions", location="London",
+        url="https://example.com/clean", posted_date=date(2026, 11, 26),
+    )
+
+    penalized_scored = score_posting(penalized, targets, today)
+    clean_scored = score_posting(clean, targets, today)
+
+    assert penalized_scored.score < clean_scored.score
+
+
+def test_staffing_does_not_get_false_seniority_bonus_from_staff_substring():
+    """'Staffing Coordinator' must not get seniority credit from a substring
+    match of 'staff' inside 'Staffing' -- no real ladder keyword is present,
+    so the delta against the 'senior' baseline should be neutral (0)."""
+    targets = _targets()
+    today = date(2026, 11, 27)
+    posting = JobPosting(
+        source="greenhouse", company="Anthropic", title="Staffing Coordinator",
+        department="Solutions", location="London",
+        url="https://example.com/staffing", posted_date=date(2026, 11, 26),
+    )
+
+    scored = score_posting(posting, targets, today)
+    seniority_reason = scored.reasons[1].split(": ")[1]
+
+    assert int(seniority_reason) == 0
+
+
+def test_title_without_seniority_keyword_gets_neutral_not_penalized_delta():
+    """A title with no explicit seniority ladder keyword at all (e.g. a plain
+    'Solutions Architect' -- exactly the kind of target title this system
+    looks for) must be treated as neutral relative to the 'senior' baseline,
+    not penalized as if it were an explicit associate-level role."""
+    targets = _targets()
+    today = date(2026, 11, 27)
+    posting = JobPosting(
+        source="greenhouse", company="Anthropic", title="Solutions Architect",
+        department="Solutions", location="London",
+        url="https://example.com/no-keyword", posted_date=date(2026, 11, 26),
+    )
+
+    scored = score_posting(posting, targets, today)
+    seniority_reason = scored.reasons[1].split(": ")[1]
+
+    assert int(seniority_reason) == 0
+
+
+def test_short_target_list_entry_does_not_false_match_inside_longer_word():
+    """A short target list entry like 'US' must not match as a substring
+    inside an unrelated longer word like 'Austin'."""
+    targets = TargetConfig(
+        companies=[CompanyTarget(name="Anthropic")],
+        locations=["US"],
+        titles=["Solutions Architect"],
+        departments=["Solutions"],
+        minimum_compensation=150000,
+    )
+    today = date(2026, 11, 27)
+    posting = JobPosting(
+        source="greenhouse", company="Anthropic", title="Solutions Architect",
+        department="Solutions", location="Austin, TX",
+        url="https://example.com/austin", posted_date=date(2026, 11, 26),
+    )
+
+    scored = score_posting(posting, targets, today)
+    list_reason = scored.reasons[0].split(": ")[1]
+
+    # Location should NOT match ("US" must not match inside "Austin"), so the
+    # location-match component of the list score (+1.0) must be absent.
+    # list_score = company(+3.0) + title/department(+2.0) = 5.0, not 6.0.
+    assert float(list_reason) == 5.0
+
+
 def test_reasons_includes_compensation_factor():
     """Test that the reasons list includes the compensation factor."""
     targets = _targets()
