@@ -1,27 +1,52 @@
 from __future__ import annotations
 
 import argparse
+import logging
+import sys
 from datetime import date
 from pathlib import Path
 
 from accio.applications_log import read_application_log
-from accio.config import TargetConfig, load_targets
+from accio.config import ConfigError, TargetConfig, load_targets
 from accio.dedup import filter_already_applied
 from accio.models import JobPosting
 from accio.scoring import ScoredPosting, rank_postings
 from accio.sourcing.greenhouse import fetch_greenhouse_jobs
 from accio.sourcing.lever import fetch_lever_jobs
 
+logger = logging.getLogger(__name__)
+
 
 def fetch_all_postings(targets: TargetConfig) -> list[JobPosting]:
     postings: list[JobPosting] = []
     for company in targets.companies:
         if company.greenhouse_board_token:
-            postings.extend(
-                fetch_greenhouse_jobs(company.name, company.greenhouse_board_token)
-            )
+            try:
+                postings.extend(
+                    fetch_greenhouse_jobs(
+                        company.name, company.greenhouse_board_token
+                    )
+                )
+            except Exception:
+                # Sourcing failures should not abort the whole run -- skip
+                # this source, log it, and continue with the rest.
+                logger.warning(
+                    "Skipping Greenhouse source for %s (board token %s) "
+                    "after fetch failure",
+                    company.name,
+                    company.greenhouse_board_token,
+                    exc_info=True,
+                )
         if company.lever_slug:
-            postings.extend(fetch_lever_jobs(company.name, company.lever_slug))
+            try:
+                postings.extend(fetch_lever_jobs(company.name, company.lever_slug))
+            except Exception:
+                logger.warning(
+                    "Skipping Lever source for %s (slug %s) after fetch failure",
+                    company.name,
+                    company.lever_slug,
+                    exc_info=True,
+                )
     return postings
 
 
@@ -47,7 +72,18 @@ def main() -> None:
     parser.add_argument("--top", type=int, default=5)
     args = parser.parse_args()
 
-    ranked = run_pipeline(args.targets, args.log)
+    try:
+        ranked = run_pipeline(args.targets, args.log)
+    except (ConfigError, OSError) as exc:
+        print(
+            f"Could not run the pipeline: {exc}\n"
+            f"If {args.targets} doesn't exist yet, copy "
+            "data/.example/targets.yaml to data/targets.yaml and fill in "
+            "your real targets (and similarly for the applications log).",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+
     for scored in ranked[: args.top]:
         print(
             f"{scored.score:+.1f}  {scored.posting.company} — "

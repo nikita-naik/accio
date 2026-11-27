@@ -1,5 +1,8 @@
+import sys
 from datetime import date
 from pathlib import Path
+
+import pytest
 
 import accio.pipeline as pipeline_module
 from accio.models import JobPosting
@@ -42,6 +45,19 @@ def test_run_pipeline_dedupes_and_ranks(tmp_path: Path, monkeypatch):
                 department="Solutions", location="London",
                 url="https://x/new", posted_date=date(2026, 11, 26),
             ),
+            # Second surviving (non-deduped) posting, deliberately lower
+            # scoring than the winner above: it's missing the "Solutions
+            # Architect" title/bootstrap phrase match and carries an
+            # explicit junior seniority keyword, so it should rank second,
+            # not tie with or beat the winner. This proves rank_postings is
+            # actually sorting by score, not just passing through a single
+            # surviving candidate.
+            JobPosting(
+                source="greenhouse", company=company,
+                title="Associate Solutions Analyst",
+                department="Solutions", location="London",
+                url="https://x/associate", posted_date=date(2026, 11, 26),
+            ),
         ]
 
     def fake_lever(company, company_slug, fetch_json=None):
@@ -58,7 +74,8 @@ def test_run_pipeline_dedupes_and_ranks(tmp_path: Path, monkeypatch):
 
     titles = [scored.posting.title for scored in ranked]
     assert "Old Role" not in titles
-    assert titles[0] == "New Solutions Architect"
+    assert titles == ["New Solutions Architect", "Associate Solutions Analyst"]
+    assert ranked[0].score > ranked[1].score
 
 
 def test_fetch_all_postings_calls_correct_source_per_company(monkeypatch):
@@ -89,3 +106,74 @@ def test_fetch_all_postings_calls_correct_source_per_company(monkeypatch):
 
     assert ("greenhouse", "A", "a-token") in calls
     assert ("lever", "B", "b-slug") in calls
+
+
+def test_fetch_all_postings_skips_failing_company_and_keeps_the_rest(
+    monkeypatch, caplog
+):
+    """One company's fetch raising (bad board token, HTTP error, malformed
+    payload) must not abort the whole run -- per the design spec, sourcing
+    failures should skip that source, log it, and continue."""
+    from accio.config import CompanyTarget, TargetConfig
+
+    def failing_greenhouse(company, board_token, fetch_json=None):
+        raise RuntimeError("simulated Greenhouse failure")
+
+    def working_lever(company, company_slug, fetch_json=None):
+        return [
+            JobPosting(
+                source="lever", company=company, title="Solutions Architect",
+                department="Solutions", location="London",
+                url="https://x/working", posted_date=date(2026, 11, 26),
+            )
+        ]
+
+    monkeypatch.setattr(pipeline_module, "fetch_greenhouse_jobs", failing_greenhouse)
+    monkeypatch.setattr(pipeline_module, "fetch_lever_jobs", working_lever)
+
+    targets = TargetConfig(
+        companies=[
+            CompanyTarget(name="BadCo", greenhouse_board_token="bad-token"),
+            CompanyTarget(name="GoodCo", lever_slug="good-slug"),
+        ],
+        locations=[], titles=[], departments=[],
+    )
+
+    with caplog.at_level("WARNING"):
+        postings = pipeline_module.fetch_all_postings(targets)
+
+    assert [p.company for p in postings] == ["GoodCo"]
+    assert any(
+        "BadCo" in record.message or "bad-token" in record.message
+        for record in caplog.records
+    )
+
+
+def test_main_exits_cleanly_with_actionable_message_when_targets_missing(
+    tmp_path, monkeypatch, capsys
+):
+    """A fresh clone only ships data/.example/targets.yaml -- the real
+    data/targets.yaml doesn't exist until the user copies it. main() must
+    not surface a bare traceback for that first-run state; it should print
+    one clear actionable line to stderr and exit(1)."""
+    missing_targets = tmp_path / "targets.yaml"
+    log_path = tmp_path / "applications_log.csv"
+    log_path.write_text(
+        "Title,Company,Application Status,Date Applied,Department,"
+        "Proposed Compensation,Location\n"
+    )
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["accio", "--targets", str(missing_targets), "--log", str(log_path)],
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        pipeline_module.main()
+
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.err.strip() != ""
+    assert "targets.yaml" in captured.err
+    assert "example" in captured.err.lower()

@@ -46,7 +46,7 @@ def test_fetch_greenhouse_jobs_handles_missing_department_and_date():
     assert postings[0].department == ""
     assert postings[0].posted_date is None
 
-def test_fetch_greenhouse_jobs_requests_correct_url(monkeypatch):
+def test_fetch_greenhouse_jobs_requests_correct_url():
     captured_urls = []
 
     def fake_fetch(url):
@@ -55,6 +55,8 @@ def test_fetch_greenhouse_jobs_requests_correct_url(monkeypatch):
 
     fetch_greenhouse_jobs("Co", "co-token", fetch_json=fake_fetch)
 
+    # No `content=true` -- nothing consumes the full job-description HTML
+    # that param fetches, so it's dead weight on every request.
     assert captured_urls == [
-        "https://boards-api.greenhouse.io/v1/boards/co-token/jobs?content=true"
+        "https://boards-api.greenhouse.io/v1/boards/co-token/jobs"
     ]

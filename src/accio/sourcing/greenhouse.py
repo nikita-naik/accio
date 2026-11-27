@@ -7,7 +7,7 @@ import requests
 
 from accio.models import JobPosting
 
-GREENHOUSE_URL = "https://boards-api.greenhouse.io/v1/boards/{board_token}/jobs?content=true"
+GREENHOUSE_URL = "https://boards-api.greenhouse.io/v1/boards/{board_token}/jobs"
 
 
 def fetch_greenhouse_jobs(
