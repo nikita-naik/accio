@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
+from accio.applications import QUESTIONS_UNAVAILABLE_LABEL, fetch_application_questions
 from accio.models import ApplicationQuestion, JobPosting
+from accio.scoring import ScoredPosting
 
 TAILORING_MODEL = "claude-opus-5-5"
 
@@ -215,4 +218,41 @@ def _default_answers_api_call(system: str, prompt: str) -> object:
         # Forced tool_choice ("tool"/"any") is rejected by this model with a
         # 400 -- use "auto" + a strict tool + an explicit prompt instruction.
         tool_choice={"type": "auto"},
+    )
+
+
+def tailor_top_pick(
+    top_pick: ScoredPosting,
+    resume_archive_path: Path,
+    answers_archive_path: Path,
+    resume_api_call: Callable[[str, str], object] | None = None,
+    cover_letter_api_call: Callable[[str, str], object] | None = None,
+    answers_api_call: Callable[[str, str], object] | None = None,
+) -> TailoredMaterials:
+    posting = top_pick.posting
+    resume_archive = resume_archive_path.read_text()
+    answers_archive = answers_archive_path.read_text()
+
+    resume_text = generate_resume(posting, resume_archive, api_call=resume_api_call)
+    cover_letter_text = generate_cover_letter(
+        posting, resume_archive, answers_archive, resume_text, api_call=cover_letter_api_call
+    )
+
+    questions = fetch_application_questions(posting)
+    if questions is None:
+        question_answers = [(
+            QUESTIONS_UNAVAILABLE_LABEL,
+            "Could not retrieve this posting's real application questions. "
+            "Check the application page manually.",
+        )]
+    else:
+        question_answers = generate_answers(
+            posting, questions, resume_archive, answers_archive,
+            resume_text, cover_letter_text, api_call=answers_api_call,
+        )
+
+    return TailoredMaterials(
+        resume_text=resume_text,
+        cover_letter_text=cover_letter_text,
+        question_answers=question_answers,
     )

@@ -2,7 +2,9 @@ from datetime import date
 
 import pytest
 
+from accio.applications import QUESTIONS_UNAVAILABLE_LABEL
 from accio.models import ApplicationQuestion, JobPosting
+from accio.scoring import ScoredPosting
 from accio.tailoring import (
     TailoredMaterials,
     build_answers_prompt,
@@ -12,6 +14,7 @@ from accio.tailoring import (
     generate_cover_letter,
     generate_resume,
     parse_answer_judgments,
+    tailor_top_pick,
 )
 
 
@@ -205,3 +208,87 @@ def test_generate_answers_returns_empty_list_for_no_questions():
     )
 
     assert result == []
+
+
+def _scored_posting() -> ScoredPosting:
+    return ScoredPosting(posting=_posting(), score=10.0, reasons=["list match: +5.0"])
+
+
+def test_tailor_top_pick_runs_all_three_generation_steps_in_sequence(tmp_path, monkeypatch):
+    import accio.tailoring as tailoring_module
+
+    resume_archive_path = tmp_path / "resume.md"
+    resume_archive_path.write_text("RESUME ARCHIVE")
+    answers_archive_path = tmp_path / "answers.md"
+    answers_archive_path.write_text("ANSWERS ARCHIVE")
+
+    monkeypatch.setattr(
+        tailoring_module, "fetch_application_questions",
+        lambda posting: [ApplicationQuestion(label="Why us?")],
+    )
+
+    def fake_resume_call(system, prompt):
+        return _FakeTextResponse("DRAFTED RESUME")
+
+    def fake_cover_letter_call(system, prompt):
+        assert "DRAFTED RESUME" in prompt
+        return _FakeTextResponse("DRAFTED COVER LETTER")
+
+    def fake_answers_call(system, prompt):
+        assert "DRAFTED RESUME" in prompt and "DRAFTED COVER LETTER" in prompt
+        return _FakeToolResponse(content=[
+            _FakeToolUseBlock({"answers": [{"index": 0, "answer": "Because of X."}]})
+        ])
+
+    result = tailor_top_pick(
+        _scored_posting(), resume_archive_path, answers_archive_path,
+        resume_api_call=fake_resume_call,
+        cover_letter_api_call=fake_cover_letter_call,
+        answers_api_call=fake_answers_call,
+    )
+
+    assert result.resume_text == "DRAFTED RESUME"
+    assert result.cover_letter_text == "DRAFTED COVER LETTER"
+    assert result.question_answers == [("Why us?", "Because of X.")]
+
+
+def test_tailor_top_pick_converts_fetch_failure_to_marker(tmp_path, monkeypatch):
+    import accio.tailoring as tailoring_module
+
+    resume_archive_path = tmp_path / "resume.md"
+    resume_archive_path.write_text("RESUME ARCHIVE")
+    answers_archive_path = tmp_path / "answers.md"
+    answers_archive_path.write_text("ANSWERS ARCHIVE")
+
+    monkeypatch.setattr(tailoring_module, "fetch_application_questions", lambda posting: None)
+
+    result = tailor_top_pick(
+        _scored_posting(), resume_archive_path, answers_archive_path,
+        resume_api_call=lambda system, prompt: _FakeTextResponse("DRAFTED RESUME"),
+        cover_letter_api_call=lambda system, prompt: _FakeTextResponse("DRAFTED COVER LETTER"),
+        answers_api_call=lambda system, prompt: (_ for _ in ()).throw(
+            AssertionError("should not be called when questions are unavailable")
+        ),
+    )
+
+    assert result.question_answers == [(QUESTIONS_UNAVAILABLE_LABEL, "Could not retrieve this posting's real application questions. Check the application page manually.")]
+
+
+def test_tailor_top_pick_propagates_resume_generation_failure(tmp_path, monkeypatch):
+    import accio.tailoring as tailoring_module
+
+    resume_archive_path = tmp_path / "resume.md"
+    resume_archive_path.write_text("RESUME ARCHIVE")
+    answers_archive_path = tmp_path / "answers.md"
+    answers_archive_path.write_text("ANSWERS ARCHIVE")
+
+    monkeypatch.setattr(tailoring_module, "fetch_application_questions", lambda posting: [])
+
+    def failing_resume_call(system, prompt):
+        raise RuntimeError("simulated failure")
+
+    with pytest.raises(RuntimeError):
+        tailor_top_pick(
+            _scored_posting(), resume_archive_path, answers_archive_path,
+            resume_api_call=failing_resume_call,
+        )
