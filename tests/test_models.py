@@ -1,5 +1,5 @@
 from datetime import date
-from accio.models import JobPosting
+from accio.models import ApplicationQuestion, JobPosting
 
 def test_job_posting_holds_expected_fields():
     posting = JobPosting(
@@ -46,3 +46,12 @@ def test_job_posting_accepts_description_and_additional_text():
 
     assert posting.description == "Full job description text."
     assert posting.additional_text == "Compensation: $100k-$150k"
+
+
+def test_application_question_holds_label_and_optional_description():
+    question = ApplicationQuestion(label="Why Anthropic?")
+    assert question.label == "Why Anthropic?"
+    assert question.description is None
+
+    with_description = ApplicationQuestion(label="Tell us more", description="Optional context")
+    assert with_description.description == "Optional context"

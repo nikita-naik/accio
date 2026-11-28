@@ -1,4 +1,4 @@
-from accio.sourcing.greenhouse import fetch_greenhouse_jobs
+from accio.sourcing.greenhouse import fetch_greenhouse_application_questions, fetch_greenhouse_jobs
 
 def test_fetch_greenhouse_jobs_maps_fields():
     fake_response = {
@@ -111,3 +111,46 @@ def test_fetch_greenhouse_jobs_handles_missing_content_field():
     postings = fetch_greenhouse_jobs("Co", "token", fetch_json=lambda url: fake_response)
 
     assert postings[0].description == ""
+
+
+def test_fetch_greenhouse_application_questions_requests_correct_url():
+    captured_urls = []
+
+    def fake_fetch(url):
+        captured_urls.append(url)
+        return {"questions": []}
+
+    fetch_greenhouse_application_questions("anthropic", "5456619008", fetch_json=fake_fetch)
+
+    assert captured_urls == [
+        "https://boards-api.greenhouse.io/v1/boards/anthropic/jobs/5456619008?questions=true"
+    ]
+
+
+def test_fetch_greenhouse_application_questions_filters_to_textarea_fields_only():
+    fake_response = {
+        "questions": [
+            {"label": "First Name", "fields": [{"type": "input_text"}]},
+            {"label": "Resume/CV", "fields": [{"type": "input_file"}]},
+            {"label": "Why Anthropic?", "fields": [{"type": "textarea"}]},
+            {
+                "label": "Do you require visa sponsorship?",
+                "fields": [{"type": "multi_value_single_select"}],
+            },
+            {"label": "Additional Information", "fields": [{"type": "textarea"}]},
+        ]
+    }
+
+    questions = fetch_greenhouse_application_questions(
+        "anthropic", "5456619008", fetch_json=lambda url: fake_response
+    )
+
+    assert [q.label for q in questions] == ["Why Anthropic?", "Additional Information"]
+
+
+def test_fetch_greenhouse_application_questions_handles_missing_questions_key():
+    questions = fetch_greenhouse_application_questions(
+        "co", "1", fetch_json=lambda url: {}
+    )
+
+    assert questions == []

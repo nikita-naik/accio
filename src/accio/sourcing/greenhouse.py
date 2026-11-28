@@ -7,9 +7,12 @@ from typing import Callable
 
 import requests
 
-from accio.models import JobPosting
+from accio.models import ApplicationQuestion, JobPosting
 
 GREENHOUSE_URL = "https://boards-api.greenhouse.io/v1/boards/{board_token}/jobs?content=true"
+GREENHOUSE_JOB_URL = (
+    "https://boards-api.greenhouse.io/v1/boards/{board_token}/jobs/{job_id}?questions=true"
+)
 
 
 def fetch_greenhouse_jobs(
@@ -37,6 +40,27 @@ def fetch_greenhouse_jobs(
             )
         )
     return postings
+
+
+def fetch_greenhouse_application_questions(
+    board_token: str,
+    job_id: str,
+    fetch_json: Callable[[str], dict] | None = None,
+) -> list[ApplicationQuestion]:
+    fetch_json = fetch_json or _default_fetch_json
+    data = fetch_json(GREENHOUSE_JOB_URL.format(board_token=board_token, job_id=job_id))
+
+    questions = []
+    for question in data.get("questions", []):
+        fields = question.get("fields") or []
+        if fields and fields[0].get("type") == "textarea":
+            questions.append(
+                ApplicationQuestion(
+                    label=question["label"],
+                    description=question.get("description"),
+                )
+            )
+    return questions
 
 
 def _strip_html(html: str | None) -> str:

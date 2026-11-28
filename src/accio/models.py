@@ -16,3 +16,9 @@ class JobPosting:
     compensation_text: str | None = None
     description: str | None = None
     additional_text: str | None = None
+
+
+@dataclass(frozen=True)
+class ApplicationQuestion:
+    label: str
+    description: str | None = None
