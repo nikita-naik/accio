@@ -69,6 +69,7 @@ def test_run_pipeline_dedupes_and_ranks(tmp_path: Path, monkeypatch):
     ranked = pipeline_module.run_pipeline(
         targets_path=targets_path,
         log_path=log_path,
+        profile_path=tmp_path / "no_profile_here.md",
         today=date(2026, 11, 27),
     )
 
@@ -76,6 +77,129 @@ def test_run_pipeline_dedupes_and_ranks(tmp_path: Path, monkeypatch):
     assert "Old Role" not in titles
     assert titles == ["New Solutions Architect", "Associate Solutions Analyst"]
     assert ranked[0].score > ranked[1].score
+
+
+def test_run_pipeline_applies_relevance_reordering_to_shortlist(tmp_path: Path, monkeypatch):
+    targets_path = tmp_path / "targets.yaml"
+    targets_path.write_text(TARGETS_YAML)
+    log_path = tmp_path / "applications_log.csv"
+    log_path.write_text(LOG_CSV)
+    profile_path = tmp_path / "relevance_profile.md"
+    profile_path.write_text("Test profile.")
+
+    def fake_greenhouse(company, board_token, fetch_json=None):
+        return [
+            JobPosting(
+                source="greenhouse", company=company,
+                title="Higher Keyword Score Role",
+                department="Solutions", location="London",
+                url="https://x/a", posted_date=date(2026, 11, 26),
+                description="Internal infrastructure engineering.",
+            ),
+            JobPosting(
+                source="greenhouse", company=company,
+                title="Lower Keyword Score Role",
+                department="Solutions", location="London",
+                url="https://x/b", posted_date=date(2026, 1, 1),
+                description="Customer-facing deployment role.",
+            ),
+        ]
+
+    def fake_lever(company, company_slug, fetch_json=None):
+        return []
+
+    def fake_relevance_api_call(profile: str, prompt: str):
+        class _Block:
+            type = "tool_use"
+            input = {
+                "judgments": [
+                    {"index": 0, "tier": "not a fit", "reason": "Internal engineering, not customer-facing."},
+                    {"index": 1, "tier": "strong fit", "reason": "Customer-facing deployment role."},
+                ]
+            }
+
+        class _Response:
+            content = [_Block()]
+
+        return _Response()
+
+    monkeypatch.setattr(pipeline_module, "fetch_greenhouse_jobs", fake_greenhouse)
+    monkeypatch.setattr(pipeline_module, "fetch_lever_jobs", fake_lever)
+
+    ranked = pipeline_module.run_pipeline(
+        targets_path=targets_path,
+        log_path=log_path,
+        profile_path=profile_path,
+        today=date(2026, 11, 27),
+        relevance_api_call=fake_relevance_api_call,
+    )
+
+    assert [scored.posting.title for scored in ranked] == [
+        "Lower Keyword Score Role",
+        "Higher Keyword Score Role",
+    ]
+
+
+def test_run_pipeline_only_relevance_scores_the_shortlist_not_the_tail(tmp_path: Path, monkeypatch):
+    """With shortlist_size=1 and two surviving postings, only the single
+    shortlisted posting should ever reach the injected relevance_api_call --
+    the second posting (the tail) must come back in its original
+    keyword-ranked position, appended below, untouched by relevance scoring."""
+    targets_path = tmp_path / "targets.yaml"
+    targets_path.write_text(TARGETS_YAML)
+    log_path = tmp_path / "applications_log.csv"
+    log_path.write_text(LOG_CSV)
+    profile_path = tmp_path / "relevance_profile.md"
+    profile_path.write_text("Test profile.")
+
+    def fake_greenhouse(company, board_token, fetch_json=None):
+        return [
+            JobPosting(
+                source="greenhouse", company=company, title="Top Keyword Role",
+                department="Solutions", location="London",
+                url="https://x/a", posted_date=date(2026, 11, 26),
+            ),
+            JobPosting(
+                source="greenhouse", company=company, title="Second Keyword Role",
+                department="Solutions", location="London",
+                url="https://x/b", posted_date=date(2026, 1, 1),
+            ),
+        ]
+
+    def fake_lever(company, company_slug, fetch_json=None):
+        return []
+
+    received_shortlist_size = {}
+
+    def fake_relevance_api_call(profile: str, prompt: str):
+        received_shortlist_size["count"] = prompt.count("Description:")
+
+        class _Block:
+            type = "tool_use"
+            input = {"judgments": [{"index": 0, "tier": "strong fit", "reason": "Good."}]}
+
+        class _Response:
+            content = [_Block()]
+
+        return _Response()
+
+    monkeypatch.setattr(pipeline_module, "fetch_greenhouse_jobs", fake_greenhouse)
+    monkeypatch.setattr(pipeline_module, "fetch_lever_jobs", fake_lever)
+
+    ranked = pipeline_module.run_pipeline(
+        targets_path=targets_path,
+        log_path=log_path,
+        profile_path=profile_path,
+        today=date(2026, 11, 27),
+        relevance_api_call=fake_relevance_api_call,
+        shortlist_size=1,
+    )
+
+    assert received_shortlist_size["count"] == 1
+    assert [scored.posting.title for scored in ranked] == [
+        "Top Keyword Role",
+        "Second Keyword Role",
+    ]
 
 
 def test_fetch_all_postings_calls_correct_source_per_company(monkeypatch):

@@ -5,11 +5,13 @@ import logging
 import sys
 from datetime import date
 from pathlib import Path
+from typing import Callable
 
 from accio.applications_log import read_application_log
 from accio.config import ConfigError, TargetConfig, load_targets
 from accio.dedup import filter_already_applied
 from accio.models import JobPosting
+from accio.relevance import score_relevance
 from accio.scoring import ScoredPosting, rank_postings
 from accio.sourcing.ashby import fetch_ashby_jobs
 from accio.sourcing.greenhouse import fetch_greenhouse_jobs
@@ -64,14 +66,22 @@ def fetch_all_postings(targets: TargetConfig) -> list[JobPosting]:
 def run_pipeline(
     targets_path: Path,
     log_path: Path,
+    profile_path: Path = Path("data/relevance_profile.md"),
     today: date | None = None,
+    relevance_api_call: Callable[[str, str], object] | None = None,
+    shortlist_size: int = 20,
 ) -> list[ScoredPosting]:
     today = today or date.today()
     targets = load_targets(targets_path)
     postings = fetch_all_postings(targets)
     log = read_application_log(log_path)
     fresh_postings = filter_already_applied(postings, log)
-    return rank_postings(fresh_postings, targets, today)
+    ranked = rank_postings(fresh_postings, targets, today)
+
+    shortlist = ranked[:shortlist_size]
+    tail = ranked[shortlist_size:]
+    rescored_shortlist = score_relevance(shortlist, profile_path, api_call=relevance_api_call)
+    return rescored_shortlist + tail
 
 
 def main() -> None:
@@ -80,11 +90,12 @@ def main() -> None:
     parser.add_argument(
         "--log", type=Path, default=Path("data/applications_log.csv")
     )
+    parser.add_argument("--profile", type=Path, default=Path("data/relevance_profile.md"))
     parser.add_argument("--top", type=int, default=5)
     args = parser.parse_args()
 
     try:
-        ranked = run_pipeline(args.targets, args.log)
+        ranked = run_pipeline(args.targets, args.log, args.profile)
     except (ConfigError, OSError, ValueError) as exc:
         print(
             f"Could not run the pipeline: {exc}\n"
