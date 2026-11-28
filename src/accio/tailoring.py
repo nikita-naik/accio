@@ -48,6 +48,40 @@ def generate_resume(
     return _parse_text_response(response)
 
 
+def build_cover_letter_prompt(
+    posting: JobPosting,
+    resume_archive: str,
+    answers_archive: str,
+    drafted_resume: str,
+) -> str:
+    return (
+        f"Write a tailored cover letter for this role:\n"
+        f"{posting.title} at {posting.company} ({posting.department}, {posting.location})\n"
+        f"Description: {posting.description or ''}\n\n"
+        f"Keep it consistent with this already-drafted resume (don't contradict it):\n"
+        f"{drafted_resume}\n\n"
+        f"Draw only on real facts from these archives -- do not invent achievements or "
+        f"motivations. {ANTI_FABRICATION_INSTRUCTION}\n\n"
+        f"Resume archive:\n{resume_archive}\n\n"
+        f"Application-answers archive:\n{answers_archive}"
+    )
+
+
+def generate_cover_letter(
+    posting: JobPosting,
+    resume_archive: str,
+    answers_archive: str,
+    drafted_resume: str,
+    api_call: Callable[[str, str], object] | None = None,
+) -> str:
+    prompt = build_cover_letter_prompt(posting, resume_archive, answers_archive, drafted_resume)
+    response = (api_call or _default_text_api_call)(
+        "You write tailored, honest, non-fabricated job application materials.",
+        prompt,
+    )
+    return _parse_text_response(response)
+
+
 def _default_text_api_call(system: str, prompt: str) -> object:
     import anthropic
 

@@ -5,7 +5,9 @@ import pytest
 from accio.models import JobPosting
 from accio.tailoring import (
     TailoredMaterials,
+    build_cover_letter_prompt,
     build_resume_prompt,
+    generate_cover_letter,
     generate_resume,
 )
 
@@ -84,3 +86,37 @@ def test_generate_resume_raises_when_no_text_block_in_response():
 
     with pytest.raises(ValueError):
         generate_resume(_posting(), "archive", api_call=fake_api_call)
+
+
+def test_build_cover_letter_prompt_includes_posting_archives_and_drafted_resume():
+    prompt = build_cover_letter_prompt(
+        _posting(), "RESUME ARCHIVE", "ANSWERS ARCHIVE", "DRAFTED RESUME TEXT"
+    )
+
+    assert "Solutions Architect" in prompt
+    assert "RESUME ARCHIVE" in prompt
+    assert "ANSWERS ARCHIVE" in prompt
+    assert "DRAFTED RESUME TEXT" in prompt
+
+
+def test_generate_cover_letter_returns_text_from_fake_api_call():
+    def fake_api_call(system, prompt):
+        return _FakeTextResponse("Tailored cover letter text.")
+
+    result = generate_cover_letter(
+        _posting(), "resume archive", "answers archive", "drafted resume",
+        api_call=fake_api_call,
+    )
+
+    assert result == "Tailored cover letter text."
+
+
+def test_generate_cover_letter_raises_on_early_stop_reason():
+    def fake_api_call(system, prompt):
+        return _FakeTextResponse("", stop_reason="refusal")
+
+    with pytest.raises(ValueError):
+        generate_cover_letter(
+            _posting(), "resume archive", "answers archive", "drafted resume",
+            api_call=fake_api_call,
+        )
