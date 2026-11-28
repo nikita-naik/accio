@@ -277,7 +277,7 @@ import re
 (add these three imports alongside the existing ones)
 
 ```python
-_LEVER_CARD_JSON_PATTERN = re.compile(r'name="cards\[[^]]*\]\[baseTemplate\]"[^>]*value="([^"]+)"')
+_LEVER_CARD_JSON_PATTERN = re.compile(r'value="([^"]+)"[^>]*name="cards\[[^]]*\]\[baseTemplate\]"')
 
 
 def fetch_lever_application_questions(
