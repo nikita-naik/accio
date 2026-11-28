@@ -72,9 +72,8 @@ def fetch_ashby_application_questions(
     }
     data = post_json(ASHBY_GRAPHQL_URL, body)
 
-    sections = (
-        data.get("data", {}).get("jobPosting", {}).get("applicationForm", {}).get("sections") or []
-    )
+    job_posting = (data.get("data") or {}).get("jobPosting") or {}
+    sections = ((job_posting.get("applicationForm") or {}).get("sections")) or []
     questions = []
     for section in sections:
         for entry in section.get("fieldEntries", []):

@@ -171,3 +171,19 @@ def test_fetch_ashby_application_questions_handles_missing_sections():
     )
 
     assert questions == []
+
+
+def test_fetch_ashby_application_questions_handles_null_application_form():
+    questions = fetch_ashby_application_questions(
+        "co", "1", post_json=lambda url, body: {"data": {"jobPosting": {"applicationForm": None}}}
+    )
+
+    assert questions == []
+
+
+def test_fetch_ashby_application_questions_handles_null_job_posting():
+    questions = fetch_ashby_application_questions(
+        "co", "1", post_json=lambda url, body: {"data": {"jobPosting": None}}
+    )
+
+    assert questions == []
