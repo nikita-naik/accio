@@ -25,6 +25,7 @@ from accio.messaging import (
 )
 from accio.messaging import _default_send_call as _original_default_send_call
 from accio.messaging import _default_query_call as _original_default_query_call
+from accio.messaging import _default_send_file_call as _original_default_send_file_call
 from accio.messaging import (
     _default_classification_api_call as _original_default_classification_api_call,
 )
@@ -1733,3 +1734,48 @@ def test_run_check_replies_step_approval_is_recorded_even_if_confirmation_send_f
     assert state.last_checked_at is not None
     assert state.pending is None
     assert [a.posting.title for a in state.approved] == ["Top Pick"]
+
+
+def test_send_attachment_calls_injected_send_file_call():
+    captured = []
+    messaging.send_attachment("/x/resume.pdf", "user@example.com", send_file_call=lambda p, r: captured.append((p, r)))
+    assert captured == [("/x/resume.pdf", "user@example.com")]
+
+
+def test_send_attachment_defaults_to_default_send_file_call(monkeypatch):
+    captured = []
+    monkeypatch.setattr(messaging, "_default_send_file_call", lambda p, r: captured.append((p, r)))
+    messaging.send_attachment("/x/resume.pdf", "user@example.com")
+    assert captured == [("/x/resume.pdf", "user@example.com")]
+
+
+def test_default_send_file_call_builds_script_with_escaped_path_and_recipient(tmp_path, monkeypatch):
+    pdf = tmp_path / 'we "quote".pdf'
+    pdf.write_bytes(b"%PDF-1.4")
+    calls = []
+    monkeypatch.setattr(messaging.subprocess, "run", lambda argv, **kw: calls.append((argv, kw)))
+    _original_default_send_file_call(str(pdf), "user@example.com")
+    argv, kwargs = calls[0]
+    assert argv[:2] == ["osascript", "-e"]
+    assert 'POSIX file "' in argv[2] and 'we \\"quote\\".pdf' in argv[2]
+    assert 'participant "user@example.com" of account id targetService' in argv[2]
+    assert "send theFile to theBuddy" in argv[2]
+    assert kwargs["check"] is True
+
+
+def test_default_send_file_call_raises_before_osascript_when_file_missing(tmp_path, monkeypatch):
+    def should_not_run(*args, **kwargs):
+        raise AssertionError("osascript should not run")
+
+    monkeypatch.setattr(messaging.subprocess, "run", should_not_run)
+    with pytest.raises(FileNotFoundError):
+        _original_default_send_file_call(str(tmp_path / "missing.pdf"), "user@example.com")
+
+
+def test_conftest_blocks_real_send_file_call():
+    with pytest.raises(RuntimeError, match="file send attempted"):
+        messaging._default_send_file_call("/x/resume.pdf", "user@example.com")
+
+
+def test_conftest_redirects_default_outbox_away_from_real_pictures():
+    assert Path.home() / "Pictures" not in messaging.DEFAULT_OUTBOX_DIR.parents

@@ -88,6 +88,33 @@ def _default_send_call(text: str, recipient: str) -> None:
     subprocess.run(["osascript", "-e", script], check=True, capture_output=True, text=True)
 
 
+# Messages silently drops scripted attachments from folders it can't read
+# (verified live: the repo's data/ folder fails, ~/Pictures delivers).
+DEFAULT_OUTBOX_DIR = Path.home() / "Pictures" / "accio-outbox"
+
+
+def send_attachment(
+    path: str,
+    recipient: str,
+    send_file_call: Callable[[str, str], None] | None = None,
+) -> None:
+    (send_file_call or _default_send_file_call)(path, recipient)
+
+
+def _default_send_file_call(path: str, recipient: str) -> None:
+    if not Path(path).is_file():
+        raise FileNotFoundError(path)
+    script = (
+        f"set theFile to POSIX file {_applescript_string_literal(path)}\n"
+        'tell application "Messages"\n'
+        "    set targetService to id of 1st account whose service type = iMessage\n"
+        f"    set theBuddy to participant {_applescript_string_literal(recipient)} of account id targetService\n"
+        "    send theFile to theBuddy\n"
+        "end tell"
+    )
+    subprocess.run(["osascript", "-e", script], check=True, capture_output=True, text=True)
+
+
 def fetch_new_messages(
     since: str,
     recipient: str,
