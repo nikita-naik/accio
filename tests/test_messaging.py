@@ -1821,7 +1821,8 @@ def test_format_decision_message_matches_the_agreed_layout():
         "- resume: no Spark experience\n"
         "- resume: team size unknown\n"
         "- cover letter: why this city\n\n"
-        "Reply: approve / reject / or tell me what to change"
+        "Reply: approve / reject / or tell me what to change\n\n"
+        "Attached: resume.pdf and cover_letter.pdf. If they're missing, tell me."
     )
 
 
@@ -1866,20 +1867,20 @@ def test_gap_line_is_capped_at_120_characters():
 def test_format_backlog_offer_message_offers_submit_or_hold():
     message = format_backlog_offer_message(_scored(), _materials())
     assert message.startswith("Also cleared the bar today: Solutions Architect\n")
-    assert message.endswith("Reply: submit today / hold in backlog / or tell me what to change")
+    assert message.endswith("Reply: submit today / hold in backlog / or tell me what to change\n\nAttached: resume.pdf and cover_letter.pdf. If they're missing, tell me.")
 
 
 def test_format_backlog_offer_message_from_entry_has_no_why_block():
     entry = BacklogEntry(posting=_posting("Role B"), materials=_materials(), added_at="2026-11-28T09:00:00+00:00")
     message = format_backlog_offer_message_from_entry(entry)
     assert message.startswith("From your backlog: Role B\n") and "Why:" not in message
-    assert message.endswith("Reply: submit today / hold in backlog / or tell me what to change")
+    assert message.endswith("Reply: submit today / hold in backlog / or tell me what to change\n\nAttached: resume.pdf and cover_letter.pdf. If they're missing, tell me.")
 
 
 def test_format_revision_message_names_what_changed():
     message = format_revision_message(_posting(), _materials(), "cover_letter")
     assert message.startswith("Updated cover letter for Solutions Architect at Anthropic\n")
-    assert message.endswith("Reply: approve / reject / or tell me what else to change")
+    assert message.endswith("Reply: approve / reject / or tell me what else to change\n\nAttached: resume.pdf and cover_letter.pdf. If they're missing, tell me.")
 
 
 from pypdf import PdfReader
@@ -1951,7 +1952,9 @@ def test_run_send_step_sends_pdfs_and_records_their_paths(tmp_path, monkeypatch)
     assert events[1:] == [("file", "resume.pdf"), ("file", "cover_letter.pdf")]
     files = load_state(tmp_path / "state.json").pending.files
     assert Path(files.resume_pdf).exists() and Path(files.cover_letter_pdf).exists()
-    assert Path(files.resume_pdf).parent == tmp_path / "outbox" / "2026-11-29-anthropic-solutions-architect"
+    pick_folder = Path(files.resume_pdf).parent.parent
+    assert pick_folder.parent == tmp_path / "outbox"
+    assert pick_folder.name.startswith("2026-11-29-anthropic-solutions-architect-")
 
 
 def test_run_send_step_uses_default_outbox_when_none_given(tmp_path, monkeypatch):
@@ -1998,9 +2001,11 @@ def test_cover_letter_edit_resends_both_files_and_leaves_resume_content_unchange
     assert [e[0] for e in events] == ["text", "file", "file"]
     assert events[0][1].startswith("Updated cover letter for ")
     after = load_state(state_path).pending.files
-    assert after == files
+    assert after != files
+    assert Path(after.resume_pdf).parent.parent == Path(files.resume_pdf).parent.parent
     assert _pdf_text(after.resume_pdf) == resume_before
     assert "REVISED LETTER" in _pdf_text(after.cover_letter_pdf)
+    assert "REVISED LETTER" not in _pdf_text(files.cover_letter_pdf)  # what was shown before is untouched
 
 
 def test_approve_records_paths_to_pdfs_that_exist(tmp_path, monkeypatch):
@@ -2072,7 +2077,7 @@ def test_reject_cascade_sends_pdfs_for_the_next_candidate(tmp_path, monkeypatch)
     assert [e[0] for e in events] == ["text", "file", "file"]
     pending = load_state(state_path).pending
     assert pending.posting.title == "Next Candidate"
-    assert "next-candidate" in Path(pending.files.resume_pdf).parent.name
+    assert "next-candidate" in Path(pending.files.resume_pdf).parent.parent.name
     assert pending.files != files
 
 
@@ -2245,3 +2250,159 @@ def test_attachment_row_delivered_rule():
 def test_conftest_blocks_real_attachment_status_call():
     with pytest.raises(RuntimeError, match="attachment read attempted"):
         messaging._default_attachment_status_call(Path("/x/chat.db"), ["resume.pdf"], 0)
+
+
+from datetime import datetime, timezone
+
+
+def test_gaps_in_application_answers_are_counted_and_listed():
+    materials = TailoredMaterials("clean", "clean", [("Why us?", "Because [GAP: no stated reason]"), ("Salary?", "[GAP: not in archive]")])
+    message = format_decision_message(_scored(), materials)
+    assert "Needs your attention: 2 gaps in the answers\n" in message
+    assert "- answers: no stated reason\n- answers: not in archive" in message
+
+
+def test_unfilled_placeholders_are_listed_even_without_gaps():
+    materials = TailoredMaterials("Jane Doe\n[Email] · [Phone]", "clean", [])
+    message = format_decision_message(_scored(), materials)
+    assert "Needs your attention:\n- resume: unfilled placeholder [Email]\n- resume: unfilled placeholder [Phone]" in message
+
+
+def test_characters_the_pdf_cannot_show_are_listed():
+    materials = TailoredMaterials("Shipped 🚀 for 東京", "clean", [])
+    message = format_decision_message(_scored(), materials)
+    assert "- resume: characters the PDF can't show (printed as ?): 🚀 東 京" in message
+
+
+def test_every_materials_message_says_what_is_attached():
+    line = "Attached: resume.pdf and cover_letter.pdf. If they're missing, tell me."
+    entry = BacklogEntry(posting=_posting(), materials=_materials(), added_at="2026-11-28T09:00:00+00:00")
+    for message in (
+        format_decision_message(_scored(), _materials()),
+        format_backlog_offer_message(_scored(), _materials()),
+        format_backlog_offer_message_from_entry(entry),
+        format_revision_message(_posting(), _materials(), "resume"),
+    ):
+        assert message.endswith(line)
+
+
+def test_send_materials_message_tells_the_user_when_a_file_fails_to_send_then_raises():
+    texts = []
+
+    def failing(path, recipient):
+        raise RuntimeError("messages unavailable")
+
+    files = MaterialFiles("/x/resume.pdf", "/x/cover_letter.pdf")
+    with pytest.raises(RuntimeError, match="messages unavailable"):
+        messaging.send_materials_message("hello", files, "u@example.com", lambda t, r: texts.append(t), failing, confirm_call=_no_confirm)
+    assert texts == ["hello", messaging.format_attachments_failed_message()]
+
+
+def test_send_materials_message_survives_an_unexpected_delivery_check_error():
+    events, send_call, send_file_call = _recorder()
+
+    def broken(*args, **kwargs):
+        raise ValueError("schema changed")
+
+    files = MaterialFiles("/x/resume.pdf", "/x/cover_letter.pdf")
+    messaging.send_materials_message("hello", files, "u@example.com", send_call, send_file_call, confirm_call=broken)
+    assert len(events) == 3
+
+
+def test_send_materials_message_survives_a_failed_warning_send():
+    texts = []
+
+    def send_call(text, recipient):
+        if texts:
+            raise RuntimeError("messages unavailable")
+        texts.append(text)
+
+    files = MaterialFiles("/x/resume.pdf", "/x/cover_letter.pdf")
+    messaging.send_materials_message("hello", files, "u@example.com", send_call, lambda p, r: None, confirm_call=lambda *a, **k: False)
+    assert texts == ["hello"]
+
+
+def test_run_send_step_stamps_sent_at_before_the_delivery_check_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(messaging, "run_pipeline", lambda *a, **k: [_scored()])
+    monkeypatch.setattr(messaging, "tailor_top_pick", lambda *a, **k: _materials())
+    check_started = []
+
+    def confirm_call(filenames, sent_after):
+        import time
+
+        time.sleep(0.02)
+        check_started.append(datetime.now(timezone.utc))
+        time.sleep(0.02)
+        return None
+
+    messaging.run_send_step(
+        tmp_path / "t", tmp_path / "l", tmp_path / "p", tmp_path / "r", tmp_path / "a",
+        tmp_path / "state.json", "user@example.com",
+        send_call=lambda t, r: None, send_file_call=lambda p, r: None, confirm_call=confirm_call,
+        outbox_dir=tmp_path / "outbox",
+    )
+    sent_at = datetime.fromisoformat(load_state(tmp_path / "state.json").pending.sent_at)
+    assert sent_at <= check_started[0]
+
+
+def test_failed_reject_cascade_send_does_not_leave_the_rejected_posting_pending(tmp_path, monkeypatch):
+    next_candidate = ScoredPosting(posting=_posting("Next Candidate"), score=10.0, reasons=[], relevance_tier="worth considering")
+    state_path, _ = _save_pending_with_rendered_files(tmp_path, remaining_pool=[next_candidate])
+    _classified(monkeypatch, "reject")
+    monkeypatch.setattr(messaging, "tailor_top_pick", lambda *a, **k: _materials())
+
+    def failing(path, recipient):
+        raise RuntimeError("messages unavailable")
+
+    with pytest.raises(RuntimeError):
+        messaging.run_check_replies_step(
+            state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+            query_call=_one_reply("no"), send_call=lambda t, r: None, send_file_call=failing, confirm_call=_no_confirm,
+            outbox_dir=tmp_path / "outbox", now="2026-11-29T10:00:00+00:00",
+        )
+    assert load_state(state_path).pending is None
+
+
+def test_failed_edit_resend_keeps_pending_on_the_pdfs_the_user_last_saw(tmp_path, monkeypatch):
+    state_path, files = _save_pending_with_rendered_files(tmp_path)
+    letter_before = _pdf_text(files.cover_letter_pdf)
+    _classified(monkeypatch, "edit", edit_target="cover_letter", feedback="shorter")
+    monkeypatch.setattr(messaging, "revise_cover_letter", lambda *a, **k: "REVISED LETTER")
+    _write_archives(tmp_path)
+
+    def failing(text, recipient):
+        raise RuntimeError("messages unavailable")
+
+    with pytest.raises(RuntimeError):
+        messaging.run_check_replies_step(
+            state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+            query_call=_one_reply("shorter"), send_call=failing, send_file_call=lambda p, r: None, confirm_call=_no_confirm,
+            outbox_dir=tmp_path / "outbox", now="2026-11-29T10:00:00+00:00",
+        )
+    pending = load_state(state_path).pending
+    assert pending.files == files and pending.materials.cover_letter_text == "letter"
+    assert _pdf_text(pending.files.cover_letter_pdf) == letter_before
+
+
+def test_approved_pdfs_survive_a_same_day_offer_for_the_same_company_and_title(tmp_path, monkeypatch):
+    london = _posting("Solutions Architect")
+    london_materials = TailoredMaterials("RESUME FOR LONDON", "letter", [])
+    files = render_material_files(london_materials, messaging.outbox_folder(tmp_path / "outbox", london, "2026-11-29T09:00:00+00:00"))
+    new_york = replace(london, location="New York", url="https://example.com/2")
+    offer = ScoredPosting(posting=new_york, score=15.0, reasons=[], relevance_tier="strong fit")
+    state_path = tmp_path / "state.json"
+    save_state(MessagingState(
+        pending=PendingDecision(london, london_materials, [], "top_pick", "2026-11-29T09:00:00+00:00", files=files),
+        backlog=[], queued_offers=[offer], last_checked_at=None,
+    ), state_path)
+    _classified(monkeypatch, "approve")
+    monkeypatch.setattr(messaging, "tailor_top_pick", lambda *a, **k: TailoredMaterials("RESUME FOR NEW YORK", "letter", []))
+    messaging.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=_one_reply("yes"), send_call=lambda t, r: None, send_file_call=lambda p, r: None, confirm_call=_no_confirm,
+        outbox_dir=tmp_path / "outbox", now="2026-11-29T10:00:00+00:00",
+    )
+    state = load_state(state_path)
+    assert "RESUME FOR LONDON" in _pdf_text(state.approved[-1].files.resume_pdf)
+    assert "RESUME FOR NEW YORK" in _pdf_text(state.pending.files.resume_pdf)
+    assert state.approved[-1].files != state.pending.files

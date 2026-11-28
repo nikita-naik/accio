@@ -21,7 +21,14 @@ from accio.messaging_state import (
     save_state,
 )
 from accio.models import JobPosting
-from accio.pdf_render import MaterialFiles, find_gaps, outbox_folder, render_material_files
+from accio.pdf_render import (
+    MaterialFiles,
+    find_gaps,
+    find_placeholders,
+    outbox_folder,
+    render_material_files,
+    unrenderable_characters,
+)
 from accio.pipeline import _load_dotenv, run_pipeline
 from accio.scoring import ScoredPosting
 from accio.tailoring import (
@@ -390,6 +397,9 @@ _GAP_LINE_LIMIT = 120
 _DECISION_REPLY_LINE = "Reply: approve / reject / or tell me what to change"
 _OFFER_REPLY_LINE = "Reply: submit today / hold in backlog / or tell me what to change"
 _REVISION_REPLY_LINE = "Reply: approve / reject / or tell me what else to change"
+# Without the materials in the text, a silently dropped attachment would
+# otherwise be invisible to the reader.
+_ATTACHMENTS_LINE = "Attached: resume.pdf and cover_letter.pdf. If they're missing, tell me."
 _EDIT_TARGET_NAMES = {"resume": "resume", "cover_letter": "cover letter", "answers": "answers"}
 
 
@@ -414,21 +424,35 @@ def _gap_count(count: int) -> str:
     return "1 gap" if count == 1 else f"{count} gaps"
 
 
-def _gap_block(materials: TailoredMaterials) -> str | None:
+def _attention_block(materials: TailoredMaterials) -> str | None:
+    answers_text = "\n".join(answer for _label, answer in materials.question_answers)
     sides = [
-        ("resume", find_gaps(materials.resume_text)),
-        ("cover letter", find_gaps(materials.cover_letter_text)),
+        ("resume", materials.resume_text),
+        ("cover letter", materials.cover_letter_text),
+        ("answers", answers_text),
     ]
-    counts = [f"{_gap_count(len(gaps))} in the {name}" for name, gaps in sides if gaps]
-    if not counts:
-        return None
-    lines = [f"Needs your attention: {', '.join(counts)}"]
-    for name, gaps in sides:
+    counts = []
+    lines = []
+    for name, text in sides:
+        gaps = find_gaps(text)
+        if gaps:
+            counts.append(f"{_gap_count(len(gaps))} in the {name}")
         for gap in gaps:
             if len(gap) > _GAP_LINE_LIMIT:
                 gap = gap[: _GAP_LINE_LIMIT - 1] + "…"
             lines.append(f"- {name}: {gap}")
-    return "\n".join(lines)
+    for name, text in sides:
+        for placeholder in find_placeholders(text):
+            lines.append(f"- {name}: unfilled placeholder {placeholder}")
+    # Only the resume and cover letter become PDFs.
+    for name, text in sides[:2]:
+        characters = unrenderable_characters(text)
+        if characters:
+            lines.append(f"- {name}: characters the PDF can't show (printed as ?): {' '.join(characters)}")
+    if not lines:
+        return None
+    header = "Needs your attention:" + (f" {', '.join(counts)}" if counts else "")
+    return "\n".join([header, *lines])
 
 
 def _answers_block(materials: TailoredMaterials) -> str | None:
@@ -447,28 +471,28 @@ def _join_blocks(*blocks: str | None) -> str:
 def format_decision_message(scored: ScoredPosting, materials: TailoredMaterials) -> str:
     return _join_blocks(
         _posting_block("Today's pick", scored.posting), _why_block(scored),
-        _gap_block(materials), _answers_block(materials), _DECISION_REPLY_LINE,
+        _attention_block(materials), _answers_block(materials), _DECISION_REPLY_LINE, _ATTACHMENTS_LINE,
     )
 
 
 def format_backlog_offer_message(scored: ScoredPosting, materials: TailoredMaterials) -> str:
     return _join_blocks(
         _posting_block("Also cleared the bar today", scored.posting), _why_block(scored),
-        _gap_block(materials), _answers_block(materials), _OFFER_REPLY_LINE,
+        _attention_block(materials), _answers_block(materials), _OFFER_REPLY_LINE, _ATTACHMENTS_LINE,
     )
 
 
 def format_backlog_offer_message_from_entry(entry: BacklogEntry) -> str:
     return _join_blocks(
         _posting_block("From your backlog", entry.posting),
-        _gap_block(entry.materials), _answers_block(entry.materials), _OFFER_REPLY_LINE,
+        _attention_block(entry.materials), _answers_block(entry.materials), _OFFER_REPLY_LINE, _ATTACHMENTS_LINE,
     )
 
 
 def format_revision_message(posting: JobPosting, materials: TailoredMaterials, edit_target: str) -> str:
     return _join_blocks(
         f"Updated {_EDIT_TARGET_NAMES[edit_target]} for {posting.title} at {posting.company}",
-        _gap_block(materials), _answers_block(materials), _REVISION_REPLY_LINE,
+        _attention_block(materials), _answers_block(materials), _REVISION_REPLY_LINE, _ATTACHMENTS_LINE,
     )
 
 
@@ -477,6 +501,13 @@ def format_backlog_footer(backlog: list[BacklogEntry]) -> str:
         return ""
     names = ", ".join(f"{entry.posting.title} at {entry.posting.company}" for entry in backlog)
     return f"\n\nStill in your backlog: {names}"
+
+
+def format_attachments_failed_message() -> str:
+    return (
+        "The PDFs for the message above failed to send -- please ignore that message. "
+        "Nothing is waiting on a reply to it."
+    )
 
 
 def format_attachment_warning() -> str:
@@ -524,17 +555,32 @@ def send_materials_message(
     send_call: Callable[[str, str], None] | None = None,
     send_file_call: Callable[[str, str], None] | None = None,
     confirm_call: Callable[[list[str], str], bool | None] | None = None,
-) -> None:
+) -> str:
+    """Send the text, then both PDFs. Returns the UTC time the text went out:
+    anything the user sends after that can be a reply to it."""
     send_imessage(text, recipient, send_call)
-    sent_after = _utc_iso(None)
-    send_attachment(files.resume_pdf, recipient, send_file_call)
-    send_attachment(files.cover_letter_pdf, recipient, send_file_call)
+    sent_at = _utc_iso(None)
+    try:
+        send_attachment(files.resume_pdf, recipient, send_file_call)
+        send_attachment(files.cover_letter_pdf, recipient, send_file_call)
+    except Exception:
+        # The text is already on the user's phone without its attachments.
+        try:
+            send_imessage(format_attachments_failed_message(), recipient, send_call)
+        except Exception:
+            logger.exception("Could not tell the user the attachments failed to send.")
+        raise
     filenames = [Path(files.resume_pdf).name, Path(files.cover_letter_pdf).name]
-    # A scripted send can succeed while Messages silently drops the file.
-    delivered = (confirm_call or confirm_attachments_delivered)(filenames, sent_after)
-    if delivered is False:
-        logger.warning("Attachments %s were not confirmed delivered.", filenames)
-        send_imessage(format_attachment_warning(), recipient, send_call)
+    # A scripted send can succeed while Messages silently drops the file. The
+    # check is advisory: whatever happens in it must not undo a completed send.
+    try:
+        delivered = (confirm_call or confirm_attachments_delivered)(filenames, sent_at)
+        if delivered is False:
+            logger.warning("Attachments %s were not confirmed delivered.", filenames)
+            send_imessage(format_attachment_warning(), recipient, send_call)
+    except Exception:
+        logger.exception("Attachment delivery check failed; delivery is unconfirmed.")
+    return sent_at
 
 
 def _resolve_outbox_dir(outbox_dir: Path | None) -> Path:
@@ -561,9 +607,9 @@ def _files_for_entry(entry: BacklogEntry, outbox_dir: Path, now: str) -> Materia
 
 
 def _rerender_pending(pending: PendingDecision, materials: TailoredMaterials, outbox_dir: Path, now: str) -> MaterialFiles:
-    # An edit keeps the pick's existing folder, so the approved paths never change.
+    # A new version in the pick's folder; the PDFs already sent are left untouched.
     if pending.files is not None:
-        return render_material_files(materials, Path(pending.files.resume_pdf).parent)
+        return render_material_files(materials, Path(pending.files.resume_pdf).parent.parent)
     return _render_for_posting(pending.posting, materials, outbox_dir, now)
 
 
@@ -613,10 +659,10 @@ def run_send_step(
 
     files = _render_for_posting(top_pick.posting, materials, _resolve_outbox_dir(outbox_dir), _utc_iso(now))
     message = format_decision_message(top_pick, materials) + format_backlog_footer(state.backlog)
-    send_materials_message(message, files, recipient, send_call, send_file_call, confirm_call)
-    # Stamped after the send (not before the minutes-long pipeline/tailoring
-    # run), so it is a tight lower bound on what can be a reply to it.
-    sent_at = _utc_iso(now)
+    text_sent_at = send_materials_message(message, files, recipient, send_call, send_file_call, confirm_call)
+    # Stamped when the text went out (not after the file sends and the delivery
+    # check), so a quick reply is never older than the decision it answers.
+    sent_at = _utc_iso(now) if now is not None else text_sent_at
 
     new_state = replace(
         state,
@@ -740,8 +786,14 @@ def run_check_replies_step(
             elif category == "reject":
                 if pending.remaining_pool:
                     next_candidate, *rest_pool = pending.remaining_pool
+                    # If tailoring fails nothing new was shown, so the rejected
+                    # pick stays pending and "reply again" retries the reject.
                     materials = tailor_top_pick(next_candidate, resume_archive_path, answers_archive_path)
                     files = _render_for_posting(next_candidate.posting, materials, outbox, now)
+                    # From here the next pick may reach the user's phone: if the
+                    # send then fails, an "approve" must not land on the posting
+                    # they just rejected.
+                    state = replace(state, pending=None)
                     send_materials_message(
                         format_decision_message(next_candidate, materials) + format_backlog_footer(state.backlog),
                         files, recipient, send_call, send_file_call, confirm_call,
