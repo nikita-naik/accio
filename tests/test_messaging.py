@@ -1,5 +1,5 @@
 import accio.messaging as messaging
-from accio.messaging import _applescript_string_literal, send_imessage
+from accio.messaging import _applescript_string_literal, fetch_new_messages, send_imessage
 
 
 def test_applescript_string_literal_escapes_quotes_and_backslashes():
@@ -84,3 +84,104 @@ def test_default_send_call_invokes_osascript_with_script_containing_recipient_an
     assert 'set targetBuddy to "user@example.com"' in script
     assert '\\"hi\\"' in script
     assert kwargs.get("check") is True
+
+
+def test_fetch_new_messages_converts_rows_to_dicts(tmp_path):
+    # Mac absolute time: nanoseconds since 2001-01-01T00:00:00. This value
+    # corresponds to 2026-11-29T09:05:00 -- computed as
+    # int((datetime(2026, 11, 29, 9, 5, 0) - datetime(2001, 1, 1)).total_seconds() * 1e9)
+    fake_rows = [("yes, looks good", 817635900000000000)]
+
+    def fake_query_call(db_path):
+        return fake_rows
+
+    messages = fetch_new_messages(
+        since="2026-11-29T00:00:00", query_call=fake_query_call, db_path=tmp_path / "chat.db"
+    )
+
+    assert messages == [{"text": "yes, looks good", "date": "2026-11-29T09:05:00"}]
+
+
+def test_fetch_new_messages_handles_empty_text():
+    def fake_query_call(db_path):
+        return [(None, 817635900000000000)]
+
+    messages = fetch_new_messages(
+        since="2026-11-29T00:00:00", query_call=fake_query_call, db_path="unused"
+    )
+
+    assert messages == [{"text": "", "date": "2026-11-29T09:05:00"}]
+
+
+def test_fetch_new_messages_returns_empty_list_when_no_rows():
+    messages = fetch_new_messages(
+        since="2026-11-29T00:00:00", query_call=lambda db_path: [], db_path="unused"
+    )
+
+    assert messages == []
+
+
+def test_fetch_new_messages_filters_out_rows_at_or_before_since():
+    # Row exactly at `since` and one before it should both be excluded;
+    # only the strictly-newer row should be returned.
+    since_ns = 817635900000000000  # 2026-11-29T09:05:00
+    at_since_row = ("at since", since_ns)
+    before_since_row = ("before since", since_ns - 1_000_000_000)  # 1s earlier
+    after_since_row = ("after since", since_ns + 1_000_000_000)  # 1s later
+
+    def fake_query_call(db_path):
+        return [before_since_row, at_since_row, after_since_row]
+
+    messages = fetch_new_messages(
+        since="2026-11-29T09:05:00", query_call=fake_query_call, db_path="unused"
+    )
+
+    assert messages == [{"text": "after since", "date": "2026-11-29T09:05:01"}]
+
+
+def test_fetch_new_messages_defaults_to_chat_db_under_home_and_default_query_call(monkeypatch):
+    captured = []
+
+    def fake_default_query_call(db_path):
+        captured.append(db_path)
+        return []
+
+    monkeypatch.setattr(messaging, "_default_query_call", fake_default_query_call)
+
+    fetch_new_messages(since="2026-11-29T00:00:00")
+
+    assert len(captured) == 1
+    assert captured[0] == messaging.Path.home() / "Library" / "Messages" / "chat.db"
+
+
+def test_default_query_call_opens_db_readonly_and_runs_expected_query(monkeypatch, tmp_path):
+    captured_calls = []
+
+    class FakeCursor:
+        def fetchall(self):
+            return [("hi", 817635900000000000)]
+
+    class FakeConnection:
+        def execute(self, sql):
+            captured_calls.append(sql)
+            return FakeCursor()
+
+        def close(self):
+            captured_calls.append("closed")
+
+    def fake_connect(uri_str, uri):
+        captured_calls.append((uri_str, uri))
+        return FakeConnection()
+
+    monkeypatch.setattr(messaging.sqlite3, "connect", fake_connect)
+
+    db_path = tmp_path / "chat.db"
+    rows = messaging._default_query_call(db_path)
+
+    assert rows == [("hi", 817635900000000000)]
+    assert captured_calls[0] == (f"file:{db_path}?mode=ro", True)
+    sql = captured_calls[1]
+    assert "FROM message" in sql
+    assert "is_from_me = 0" in sql
+    assert "ORDER BY date ASC" in sql
+    assert captured_calls[-1] == "closed"
