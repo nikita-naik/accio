@@ -1,3 +1,5 @@
+from datetime import date
+
 import pytest
 
 import accio.messaging as messaging
@@ -6,9 +8,35 @@ from accio.messaging import (
     build_classification_prompt,
     classify_reply,
     fetch_new_messages,
+    format_approval_confirmation,
+    format_backlog_footer,
+    format_backlog_offer_message,
+    format_backlog_offer_message_from_entry,
+    format_clarification_message,
+    format_decision_message,
+    format_pool_exhausted_message,
     parse_classification,
     send_imessage,
 )
+from accio.messaging_state import BacklogEntry
+from accio.models import JobPosting
+from accio.scoring import ScoredPosting
+from accio.tailoring import TailoredMaterials
+
+
+def _posting(title: str = "Solutions Architect") -> JobPosting:
+    return JobPosting(
+        source="greenhouse", company="Anthropic", title=title,
+        department="Solutions", location="London",
+        url="https://example.com/1", posted_date=date(2026, 11, 26),
+    )
+
+
+def _materials() -> TailoredMaterials:
+    return TailoredMaterials(
+        resume_text="resume", cover_letter_text="letter",
+        question_answers=[("Why us?", "Because...")],
+    )
 
 
 def test_applescript_string_literal_escapes_quotes_and_backslashes():
@@ -313,3 +341,71 @@ def test_classify_reply_raises_on_api_call_failure():
 
     with pytest.raises(RuntimeError):
         classify_reply("yes", "Pending: Role at Co", api_call=failing_api_call)
+
+
+def test_format_decision_message_includes_company_title_link_and_materials():
+    scored = ScoredPosting(
+        posting=_posting(), score=16.0,
+        reasons=["relevance (strong fit): Great match."], relevance_tier="strong fit",
+    )
+    materials = _materials()
+
+    message = format_decision_message(scored, materials)
+
+    assert "Anthropic" in message
+    assert "Solutions Architect" in message
+    assert "https://example.com/1" in message
+    assert "Great match." in message
+    assert "resume" in message
+    assert "letter" in message
+    assert "Why us?" in message
+
+
+def test_format_backlog_footer_returns_empty_string_for_empty_backlog():
+    assert format_backlog_footer([]) == ""
+
+
+def test_format_backlog_footer_names_each_entry():
+    backlog = [
+        BacklogEntry(posting=_posting("Role A"), materials=_materials(), added_at="2026-11-28T09:00:00"),
+        BacklogEntry(posting=_posting("Role B"), materials=_materials(), added_at="2026-11-28T09:00:00"),
+    ]
+
+    footer = format_backlog_footer(backlog)
+
+    assert "Role A" in footer
+    assert "Role B" in footer
+
+
+def test_format_pool_exhausted_message_is_a_nonempty_string():
+    assert len(format_pool_exhausted_message()) > 0
+
+
+def test_format_clarification_message_is_a_nonempty_string():
+    assert len(format_clarification_message()) > 0
+
+
+def test_format_approval_confirmation_names_the_posting():
+    message = format_approval_confirmation(_posting())
+
+    assert "Anthropic" in message
+    assert "Solutions Architect" in message
+
+
+def test_format_backlog_offer_message_names_the_posting_and_includes_materials():
+    scored = ScoredPosting(posting=_posting("Backup Role"), score=14.0, reasons=[], relevance_tier="strong fit")
+    materials = _materials()
+
+    message = format_backlog_offer_message(scored, materials)
+
+    assert "Backup Role" in message
+    assert "resume" in message
+
+
+def test_format_backlog_offer_message_from_entry_names_the_posting_and_includes_materials():
+    entry = BacklogEntry(posting=_posting("Palantir Role"), materials=_materials(), added_at="2026-11-28T09:00:00")
+
+    message = format_backlog_offer_message_from_entry(entry)
+
+    assert "Palantir Role" in message
+    assert "resume" in message

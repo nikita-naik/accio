@@ -6,6 +6,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
+from accio.messaging_state import BacklogEntry
+from accio.models import JobPosting
+from accio.scoring import ScoredPosting
+from accio.tailoring import TailoredMaterials
+
 # Mac absolute time epoch: chat.db's `date` column (macOS 10.13+) stores
 # nanoseconds since this instant.
 _MAC_EPOCH = datetime(2001, 1, 1)
@@ -170,3 +175,68 @@ def _default_classification_api_call(system: str, prompt: str) -> object:
         # "auto" + a strict tool + an explicit prompt instruction.
         tool_choice={"type": "auto"},
     )
+
+
+def _format_materials(materials: TailoredMaterials) -> str:
+    sections = [
+        "--- Resume ---",
+        materials.resume_text,
+        "--- Cover Letter ---",
+        materials.cover_letter_text,
+    ]
+    if materials.question_answers:
+        sections.append("--- Application Question Answers ---")
+        for label, answer in materials.question_answers:
+            sections.append(f"{label}\n{answer}")
+    return "\n\n".join(sections)
+
+
+def format_decision_message(scored: ScoredPosting, materials: TailoredMaterials) -> str:
+    posting = scored.posting
+    why_picked = scored.reasons[-1] if scored.reasons else ""
+    header = (
+        f"{posting.title} at {posting.company} ({posting.location})\n"
+        f"{posting.url}\n"
+        f"Why this one: {why_picked}\n\n"
+        f"Reply approve, reject, or tell me what to change."
+    )
+    return f"{header}\n\n{_format_materials(materials)}"
+
+
+def format_backlog_footer(backlog: list[BacklogEntry]) -> str:
+    if not backlog:
+        return ""
+    names = ", ".join(f"{entry.posting.title} at {entry.posting.company}" for entry in backlog)
+    return f"\n\nStill in your backlog: {names}"
+
+
+def format_pool_exhausted_message() -> str:
+    return "Nothing cleared today -- every candidate in today's pool was rejected."
+
+
+def format_clarification_message() -> str:
+    return "Not sure what you meant -- could you clarify? (approve / reject / tell me what to change)"
+
+
+def format_approval_confirmation(posting: JobPosting) -> str:
+    return f"Got it -- {posting.title} at {posting.company} is marked approved and ready."
+
+
+def format_backlog_offer_message(scored: ScoredPosting, materials: TailoredMaterials) -> str:
+    posting = scored.posting
+    header = (
+        f"Also cleared the bar today: {posting.title} at {posting.company} ({posting.location})\n"
+        f"{posting.url}\n\n"
+        f"Submit this one too today, or hold it in your backlog?"
+    )
+    return f"{header}\n\n{_format_materials(materials)}"
+
+
+def format_backlog_offer_message_from_entry(entry: BacklogEntry) -> str:
+    posting = entry.posting
+    header = (
+        f"Following up on your backlog: {posting.title} at {posting.company} ({posting.location})\n"
+        f"{posting.url}\n\n"
+        f"Submit this one, or hold it in your backlog a bit longer?"
+    )
+    return f"{header}\n\n{_format_materials(entry.materials)}"
