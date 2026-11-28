@@ -29,6 +29,7 @@ def fetch_ashby_jobs(
                 location=job.get("location") or "",
                 url=job.get("jobUrl") or "",
                 posted_date=_parse_date(job.get("publishedAt")),
+                description=job.get("descriptionPlain") or "",
             )
         )
     return postings

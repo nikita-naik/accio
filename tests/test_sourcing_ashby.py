@@ -83,3 +83,33 @@ def test_fetch_ashby_jobs_handles_explicit_null_fields():
     assert postings[0].department == ""
     assert postings[0].location == ""
     assert postings[0].posted_date is None
+
+
+def test_fetch_ashby_jobs_captures_description():
+    fake_response = {
+        "jobs": [
+            {
+                "title": "Enterprise Customer Success Manager",
+                "department": "Customer Success",
+                "location": "New York",
+                "publishedAt": "2026-07-01T14:18:53.180+00:00",
+                "jobUrl": "https://jobs.ashbyhq.com/harvey/1",
+                "descriptionPlain": "Full job description text.",
+            }
+        ],
+        "apiVersion": "1",
+    }
+
+    postings = fetch_ashby_jobs(
+        "Harvey", "harvey", fetch_json=lambda url: fake_response
+    )
+
+    assert postings[0].description == "Full job description text."
+
+
+def test_fetch_ashby_jobs_handles_missing_description():
+    fake_response = {"jobs": [{"title": "Role", "jobUrl": "https://x"}], "apiVersion": "1"}
+
+    postings = fetch_ashby_jobs("Co", "co", fetch_json=lambda url: fake_response)
+
+    assert postings[0].description == ""
