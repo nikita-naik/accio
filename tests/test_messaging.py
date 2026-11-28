@@ -21,6 +21,11 @@ from accio.messaging import (
     parse_classification,
     send_imessage,
 )
+from accio.messaging import _default_send_call as _original_default_send_call
+from accio.messaging import _default_query_call as _original_default_query_call
+from accio.messaging import (
+    _default_classification_api_call as _original_default_classification_api_call,
+)
 from accio.messaging_state import (
     BacklogEntry,
     MessagingState,
@@ -120,7 +125,7 @@ def test_default_send_call_invokes_osascript_with_script_containing_recipient_an
 
     monkeypatch.setattr(messaging.subprocess, "run", fake_run)
 
-    messaging._default_send_call('Say "hi"', "user@example.com")
+    _original_default_send_call('Say "hi"', "user@example.com")
 
     assert len(captured_calls) == 1
     args, kwargs = captured_calls[0]
@@ -223,7 +228,7 @@ def test_default_query_call_opens_db_readonly_and_runs_expected_query(monkeypatc
     monkeypatch.setattr(messaging.sqlite3, "connect", fake_connect)
 
     db_path = tmp_path / "chat.db"
-    rows = messaging._default_query_call(db_path)
+    rows = _original_default_query_call(db_path)
 
     assert rows == [("hi", 817635900000000000)]
     assert captured_calls[0] == (f"file:{db_path}?mode=ro", True)
@@ -334,7 +339,7 @@ def test_default_classification_api_call_uses_auto_tool_choice_and_strict_tool(m
     fake_anthropic.Anthropic = lambda: _FakeClient()
     monkeypatch.setitem(sys.modules, "anthropic", fake_anthropic)
 
-    assert messaging._default_classification_api_call("System.", "Prompt.") == "response"
+    assert _original_default_classification_api_call("System.", "Prompt.") == "response"
     assert captured["tool_choice"] == {"type": "auto"}
     assert captured["tools"] == [messaging.CLASSIFICATION_TOOL]
     assert captured["system"] == "System."
@@ -1066,3 +1071,18 @@ def test_run_check_replies_step_promotes_queued_backlog_request_after_reject_exh
     state = load_state(state_path)
     assert state.pending.posting.title == "Requested Role"
     assert state.queued_backlog_requests == []
+
+
+def test_conftest_blocks_real_send_call():
+    with pytest.raises(RuntimeError, match="real osascript"):
+        messaging_module._default_send_call("text", "recipient")
+
+
+def test_conftest_blocks_real_query_call(tmp_path):
+    with pytest.raises(RuntimeError, match="real chat.db"):
+        messaging_module._default_query_call(tmp_path / "chat.db")
+
+
+def test_conftest_blocks_real_classification_api_call():
+    with pytest.raises(RuntimeError, match="real Anthropic API call"):
+        messaging_module._default_classification_api_call("sys", "prompt")

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import argparse
 import logging
+import os
 import sqlite3
 import subprocess
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
@@ -16,7 +19,7 @@ from accio.messaging_state import (
     save_state,
 )
 from accio.models import JobPosting
-from accio.pipeline import run_pipeline
+from accio.pipeline import _load_dotenv, run_pipeline
 from accio.scoring import ScoredPosting
 from accio.tailoring import (
     TailoredMaterials,
@@ -510,3 +513,33 @@ def run_check_replies_step(
         )
 
     save_state(state, state_path)
+
+
+def main() -> None:
+    _load_dotenv()
+    parser = argparse.ArgumentParser(description="Send or check replies for Accio's iMessage approval loop")
+    parser.add_argument("action", choices=["send", "check-replies"])
+    parser.add_argument("--targets", type=Path, default=Path("data/targets.yaml"))
+    parser.add_argument("--log", type=Path, default=Path("data/applications_log.csv"))
+    parser.add_argument("--profile", type=Path, default=Path("data/relevance_profile.md"))
+    parser.add_argument("--resume-archive", type=Path, default=Path("data/repository-resume.md"))
+    parser.add_argument("--answers-archive", type=Path, default=Path("data/repository-application-answers.md"))
+    parser.add_argument("--state", type=Path, default=Path("data/messaging_state.json"))
+    args = parser.parse_args()
+
+    recipient = os.environ.get("ACCIO_RECIPIENT_HANDLE")
+    if not recipient:
+        print("ACCIO_RECIPIENT_HANDLE is not set (add it to .env)", file=sys.stderr)
+        raise SystemExit(1)
+
+    if args.action == "send":
+        run_send_step(
+            args.targets, args.log, args.profile, args.resume_archive, args.answers_archive,
+            args.state, recipient,
+        )
+    else:
+        run_check_replies_step(args.state, args.resume_archive, args.answers_archive, recipient)
+
+
+if __name__ == "__main__":
+    main()
