@@ -6,6 +6,8 @@ companies:
     greenhouse_board_token: examplecompany
   - name: Example Labs
     lever_slug: examplelabs
+  - name: Example Legal AI
+    ashby_slug: examplelegalai
 locations:
   - London
   - New York City

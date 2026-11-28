@@ -47,3 +47,23 @@ def test_load_targets_minimum_compensation_optional(tmp_path: Path):
     targets = load_targets(config_path)
 
     assert targets.minimum_compensation is None
+
+
+def test_load_targets_parses_ashby_slug(tmp_path: Path):
+    config_path = tmp_path / "targets.yaml"
+    config_path.write_text(
+        """
+companies:
+  - name: Harvey
+    ashby_slug: harvey
+locations: []
+titles: []
+departments: []
+"""
+    )
+
+    targets = load_targets(config_path)
+
+    assert targets.companies[0].ashby_slug == "harvey"
+    assert targets.companies[0].greenhouse_board_token is None
+    assert targets.companies[0].lever_slug is None

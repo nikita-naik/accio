@@ -15,6 +15,7 @@ class CompanyTarget:
     name: str
     greenhouse_board_token: str | None = None
     lever_slug: str | None = None
+    ashby_slug: str | None = None
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,7 @@ def load_targets(path: Path) -> TargetConfig:
             name=entry["name"],
             greenhouse_board_token=entry.get("greenhouse_board_token"),
             lever_slug=entry.get("lever_slug"),
+            ashby_slug=entry.get("ashby_slug"),
         )
         for entry in raw["companies"]
     ]
