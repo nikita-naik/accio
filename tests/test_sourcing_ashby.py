@@ -1,6 +1,6 @@
 # tests/test_sourcing_ashby.py
 from accio.models import JobPosting
-from accio.sourcing.ashby import fetch_ashby_jobs
+from accio.sourcing.ashby import fetch_ashby_application_questions, fetch_ashby_jobs
 
 
 def test_fetch_ashby_jobs_maps_fields():
@@ -113,3 +113,61 @@ def test_fetch_ashby_jobs_handles_missing_description():
     postings = fetch_ashby_jobs("Co", "co", fetch_json=lambda url: fake_response)
 
     assert postings[0].description == ""
+
+
+def test_fetch_ashby_application_questions_posts_correct_operation():
+    captured = []
+
+    def fake_post_json(url, body):
+        captured.append((url, body))
+        return {"data": {"jobPosting": {"applicationForm": {"sections": []}}}}
+
+    fetch_ashby_application_questions("harvey", "977e6184-2dc4-422b-8ab3-bc26bb73f778", post_json=fake_post_json)
+
+    assert len(captured) == 1
+    url, body = captured[0]
+    assert url == "https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiJobPosting"
+    assert body["variables"] == {
+        "organizationHostedJobsPageName": "harvey",
+        "jobPostingId": "977e6184-2dc4-422b-8ab3-bc26bb73f778",
+    }
+    assert body["operationName"] == "ApiJobPosting"
+
+
+def test_fetch_ashby_application_questions_filters_to_longtext_fields_only():
+    fake_response = {
+        "data": {
+            "jobPosting": {
+                "applicationForm": {
+                    "sections": [
+                        {
+                            "fieldEntries": [
+                                {"field": {"title": "Legal Name", "type": "String"}},
+                                {"field": {"title": "Resume", "type": "File"}},
+                                {"field": {"title": "Additional Information", "type": "LongText"}},
+                            ]
+                        },
+                        {
+                            "fieldEntries": [
+                                {"field": {"title": "Why do you want to join?", "type": "LongText"}},
+                            ]
+                        },
+                    ]
+                }
+            }
+        }
+    }
+
+    questions = fetch_ashby_application_questions(
+        "openai", "8fb1615c-34bf-47c4-a1d1-b7b2f836bbd3", post_json=lambda url, body: fake_response
+    )
+
+    assert [q.label for q in questions] == ["Additional Information", "Why do you want to join?"]
+
+
+def test_fetch_ashby_application_questions_handles_missing_sections():
+    questions = fetch_ashby_application_questions(
+        "co", "1", post_json=lambda url, body: {"data": {"jobPosting": {"applicationForm": {}}}}
+    )
+
+    assert questions == []
