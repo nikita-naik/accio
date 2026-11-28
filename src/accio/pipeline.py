@@ -11,6 +11,7 @@ from accio.config import ConfigError, TargetConfig, load_targets
 from accio.dedup import filter_already_applied
 from accio.models import JobPosting
 from accio.scoring import ScoredPosting, rank_postings
+from accio.sourcing.ashby import fetch_ashby_jobs
 from accio.sourcing.greenhouse import fetch_greenhouse_jobs
 from accio.sourcing.lever import fetch_lever_jobs
 
@@ -45,6 +46,16 @@ def fetch_all_postings(targets: TargetConfig) -> list[JobPosting]:
                     "Skipping Lever source for %s (slug %s) after fetch failure",
                     company.name,
                     company.lever_slug,
+                    exc_info=True,
+                )
+        if company.ashby_slug:
+            try:
+                postings.extend(fetch_ashby_jobs(company.name, company.ashby_slug))
+            except Exception:
+                logger.warning(
+                    "Skipping Ashby source for %s (slug %s) after fetch failure",
+                    company.name,
+                    company.ashby_slug,
                     exc_info=True,
                 )
     return postings

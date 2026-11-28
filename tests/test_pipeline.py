@@ -219,3 +219,24 @@ def test_main_exits_cleanly_when_applications_log_missing_required_column(
     captured = capsys.readouterr()
     assert captured.err.strip() != ""
     assert "missing expected columns" in captured.err
+
+
+def test_fetch_all_postings_calls_ashby_for_ashby_companies(monkeypatch):
+    from accio.config import CompanyTarget, TargetConfig
+
+    calls = []
+
+    def fake_ashby(company, board_name, fetch_json=None):
+        calls.append(("ashby", company, board_name))
+        return []
+
+    monkeypatch.setattr(pipeline_module, "fetch_ashby_jobs", fake_ashby)
+
+    targets = TargetConfig(
+        companies=[CompanyTarget(name="Harvey", ashby_slug="harvey")],
+        locations=[], titles=[], departments=[],
+    )
+
+    pipeline_module.fetch_all_postings(targets)
+
+    assert ("ashby", "Harvey", "harvey") in calls
