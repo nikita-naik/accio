@@ -3,12 +3,43 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
-from accio.models import JobPosting
+from accio.models import ApplicationQuestion, JobPosting
 
 TAILORING_MODEL = "claude-opus-5-5"
 
 # Stop reasons meaning the model ended before producing usable output.
 EARLY_STOP_REASONS = {"max_tokens", "refusal"}
+
+ANSWERS_TOOL = {
+    "name": "application_answers",
+    "strict": True,
+    "description": "A drafted answer for each application question, in the same order given.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "answers": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "index": {
+                            "type": "integer",
+                            "description": "0-based index of the question, matching its position in the prompt",
+                        },
+                        "answer": {
+                            "type": "string",
+                            "description": "The drafted answer, or a '[GAP: ...]' marker if it can't be honestly answered.",
+                        },
+                    },
+                    "required": ["index", "answer"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["answers"],
+        "additionalProperties": False,
+    },
+}
 
 ANTI_FABRICATION_INSTRUCTION = (
     "Never state a topic the archive tags as a GAP as settled fact. If a "
@@ -106,3 +137,82 @@ def _parse_text_response(response: object) -> str:
         if getattr(block, "type", None) == "text":
             return block.text
     raise ValueError(f"No text block found in generation response (stop_reason={stop_reason!r})")
+
+
+def build_answers_prompt(
+    posting: JobPosting,
+    questions: list[ApplicationQuestion],
+    resume_archive: str,
+    answers_archive: str,
+    drafted_resume: str,
+    drafted_cover_letter: str,
+) -> str:
+    question_lines = "\n".join(f"[{i}] {q.label}" for i, q in enumerate(questions))
+    return (
+        f"Draft an answer for each of this role's real application questions:\n"
+        f"{question_lines}\n\n"
+        f"Role: {posting.title} at {posting.company} ({posting.department}, {posting.location})\n\n"
+        f"Stay consistent with these already-drafted materials:\n"
+        f"Resume:\n{drafted_resume}\n\n"
+        f"Cover letter:\n{drafted_cover_letter}\n\n"
+        f"Draw only on real facts from these archives -- do not invent achievements. "
+        f"{ANTI_FABRICATION_INSTRUCTION}\n\n"
+        f"Resume archive:\n{resume_archive}\n\n"
+        f"Application-answers archive:\n{answers_archive}\n\n"
+        f"Call the application_answers tool exactly once, with one answer for every "
+        f"question above (by its index)."
+    )
+
+
+def parse_answer_judgments(response: object) -> list[dict]:
+    stop_reason = getattr(response, "stop_reason", None)
+    if stop_reason in EARLY_STOP_REASONS:
+        raise ValueError(
+            f"Answers API response ended early (stop_reason={stop_reason!r}); no usable tool call"
+        )
+    for block in response.content:
+        if getattr(block, "type", None) == "tool_use":
+            return block.input["answers"]
+    raise ValueError(f"No tool_use block found in answers API response (stop_reason={stop_reason!r})")
+
+
+def generate_answers(
+    posting: JobPosting,
+    questions: list[ApplicationQuestion],
+    resume_archive: str,
+    answers_archive: str,
+    drafted_resume: str,
+    drafted_cover_letter: str,
+    api_call: Callable[[str, str], object] | None = None,
+) -> list[tuple[str, str]]:
+    if not questions:
+        return []
+    prompt = build_answers_prompt(
+        posting, questions, resume_archive, answers_archive, drafted_resume, drafted_cover_letter
+    )
+    response = (api_call or _default_answers_api_call)(
+        "You write tailored, honest, non-fabricated job application materials.",
+        prompt,
+    )
+    answers = parse_answer_judgments(response)
+    answer_by_index = {a["index"]: a["answer"] for a in answers}
+    return [
+        (question.label, answer_by_index.get(i, "[GAP: no answer returned]"))
+        for i, question in enumerate(questions)
+    ]
+
+
+def _default_answers_api_call(system: str, prompt: str) -> object:
+    import anthropic
+
+    client = anthropic.Anthropic()
+    return client.messages.create(
+        model=TAILORING_MODEL,
+        max_tokens=16000,
+        system=system,
+        messages=[{"role": "user", "content": prompt}],
+        tools=[ANSWERS_TOOL],
+        # Forced tool_choice ("tool"/"any") is rejected by this model with a
+        # 400 -- use "auto" + a strict tool + an explicit prompt instruction.
+        tool_choice={"type": "auto"},
+    )

@@ -2,13 +2,16 @@ from datetime import date
 
 import pytest
 
-from accio.models import JobPosting
+from accio.models import ApplicationQuestion, JobPosting
 from accio.tailoring import (
     TailoredMaterials,
+    build_answers_prompt,
     build_cover_letter_prompt,
     build_resume_prompt,
+    generate_answers,
     generate_cover_letter,
     generate_resume,
+    parse_answer_judgments,
 )
 
 
@@ -120,3 +123,85 @@ def test_generate_cover_letter_raises_on_early_stop_reason():
             _posting(), "resume archive", "answers archive", "drafted resume",
             api_call=fake_api_call,
         )
+
+
+class _FakeToolUseBlock:
+    def __init__(self, input_data: dict):
+        self.type = "tool_use"
+        self.input = input_data
+
+
+class _FakeToolResponse:
+    def __init__(self, content: list, stop_reason: str = "tool_use"):
+        self.content = content
+        self.stop_reason = stop_reason
+
+
+def test_build_answers_prompt_includes_every_question_by_index():
+    questions = [ApplicationQuestion(label="Why us?"), ApplicationQuestion(label="Biggest challenge?")]
+
+    prompt = build_answers_prompt(
+        _posting(), questions, "resume archive", "answers archive",
+        "drafted resume", "drafted cover letter",
+    )
+
+    assert "[0] Why us?" in prompt
+    assert "[1] Biggest challenge?" in prompt
+    assert "drafted resume" in prompt
+    assert "drafted cover letter" in prompt
+
+
+def test_parse_answer_judgments_extracts_tool_use_input():
+    response = _FakeToolResponse(content=[
+        _FakeToolUseBlock({"answers": [{"index": 0, "answer": "Because..."}]})
+    ])
+
+    answers = parse_answer_judgments(response)
+
+    assert answers == [{"index": 0, "answer": "Because..."}]
+
+
+def test_parse_answer_judgments_raises_on_early_stop_reason():
+    response = _FakeToolResponse(content=[], stop_reason="max_tokens")
+
+    with pytest.raises(ValueError):
+        parse_answer_judgments(response)
+
+
+def test_parse_answer_judgments_raises_when_no_tool_use_block():
+    response = _FakeToolResponse(content=[])
+
+    with pytest.raises(ValueError):
+        parse_answer_judgments(response)
+
+
+def test_generate_answers_maps_answers_back_to_question_labels_by_index():
+    questions = [ApplicationQuestion(label="Why us?"), ApplicationQuestion(label="Biggest challenge?")]
+
+    def fake_api_call(system, prompt):
+        return _FakeToolResponse(content=[
+            _FakeToolUseBlock({"answers": [
+                {"index": 0, "answer": "Because of X."},
+                {"index": 1, "answer": "[GAP: no failure story in the archive]"},
+            ]})
+        ])
+
+    result = generate_answers(
+        _posting(), questions, "resume archive", "answers archive",
+        "drafted resume", "drafted cover letter", api_call=fake_api_call,
+    )
+
+    assert result == [
+        ("Why us?", "Because of X."),
+        ("Biggest challenge?", "[GAP: no failure story in the archive]"),
+    ]
+
+
+def test_generate_answers_returns_empty_list_for_no_questions():
+    result = generate_answers(
+        _posting(), [], "resume archive", "answers archive",
+        "drafted resume", "drafted cover letter",
+        api_call=lambda system, prompt: (_ for _ in ()).throw(AssertionError("should not be called")),
+    )
+
+    assert result == []
