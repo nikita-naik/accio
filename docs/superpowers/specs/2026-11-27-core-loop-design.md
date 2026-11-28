@@ -22,12 +22,15 @@ This spec covers **Core Loop only**. Phases 2-4 are explicitly out of scope here
 
 - **Professional timeline** (Google Sheet) — the user's full career history,
   used as source material for tailoring.
-- **Application history** (Google Sheet) — past
-  applications with title/company/status/comp/location/department. Only a small number of applications ever reached interview stage, and those were consistently deployment/solutions-shaped AI-infra roles. Used as one-time bootstrap
+- **Application history** (Google Sheet) — past applications with
+  title/company/status/comp/location/department. Only a small number of
+  applications ever reached interview stage, and those were consistently
+  deployment/solutions-shaped AI-infra roles. Used as one-time bootstrap
   signal for scoring (not an ongoing learning mechanism — that's phase 3).
-- **Resume corpus** (a local directory outside this repo) — a master resume file, ~30 role-tailored past resumes, one cover letter
-  example, and a founder-thesis document. Used as tailoring source material
-  and style exemplars.
+- **Resume corpus** (a local directory outside this repo) — a master resume,
+  ~30 role-tailored past resumes, one cover letter example, and a
+  founder-thesis document. Used as tailoring source material and style
+  exemplars.
 
 ## Scope decisions made during design
 
@@ -65,8 +68,9 @@ This spec covers **Core Loop only**. Phases 2-4 are explicitly out of scope here
 - **Submission method**: browser automation that fills and submits the form
   itself, but only ever after per-application iMessage approval — never
   unattended. Chosen over "agent fills, you click" and email-only approaches.
-- **Tracking storage**: the existing Google Sheet application-history log, not a new
-  local store. Accio appends new rows; it never edits or deletes existing ones.
+- **Tracking storage**: the existing Google Sheet application-history log, not
+  a new local store. Accio appends new rows; it never edits or deletes
+  existing ones.
 - **Repo/data separation**: the user intends to eventually open-source the
   Accio codebase on GitHub and reference it in job applications. To keep
   personal data out of git history from the start (rather than scrubbing it
