@@ -403,3 +403,103 @@ def test_load_dotenv_skips_blank_lines_and_comments(tmp_path, monkeypatch):
     pipeline_module._load_dotenv(env_file)
 
     assert os.environ["KEY"] == "value"
+
+
+def test_main_tails_top_pick_after_successful_run(tmp_path, monkeypatch, capsys):
+    targets_path = tmp_path / "targets.yaml"
+    targets_path.write_text(TARGETS_YAML)
+    log_path = tmp_path / "applications_log.csv"
+    log_path.write_text(LOG_CSV)
+    profile_path = tmp_path / "relevance_profile.md"
+    profile_path.write_text("Test profile.")
+    resume_path = tmp_path / "resume.md"
+    resume_path.write_text("RESUME ARCHIVE")
+    answers_path = tmp_path / "answers.md"
+    answers_path.write_text("ANSWERS ARCHIVE")
+
+    def fake_greenhouse(company, board_token, fetch_json=None):
+        return [JobPosting(
+            source="greenhouse", company=company, title="Solutions Architect",
+            department="Solutions", location="London",
+            url="https://job-boards.greenhouse.io/co/1", posted_date=date(2026, 11, 26),
+        )]
+
+    def fake_lever(company, company_slug, fetch_json=None):
+        return []
+
+    import accio.tailoring as tailoring_module
+
+    monkeypatch.setattr(pipeline_module, "fetch_greenhouse_jobs", fake_greenhouse)
+    monkeypatch.setattr(pipeline_module, "fetch_lever_jobs", fake_lever)
+    monkeypatch.setattr(
+        tailoring_module, "fetch_application_questions", lambda posting: []
+    )
+    monkeypatch.setattr(
+        tailoring_module, "generate_resume",
+        lambda posting, archive, api_call=None: "DRAFTED RESUME TEXT",
+    )
+    monkeypatch.setattr(
+        tailoring_module, "generate_cover_letter",
+        lambda posting, r_archive, a_archive, resume, api_call=None: "DRAFTED LETTER TEXT",
+    )
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "accio", "--targets", str(targets_path), "--log", str(log_path),
+            "--profile", str(profile_path), "--resume-archive", str(resume_path),
+            "--answers-archive", str(answers_path),
+        ],
+    )
+
+    pipeline_module.main()
+
+    output = capsys.readouterr().out
+    assert "DRAFTED RESUME TEXT" in output
+    assert "DRAFTED LETTER TEXT" in output
+
+
+def test_main_reports_tailoring_failure_without_losing_ranked_output(tmp_path, monkeypatch, capsys):
+    targets_path = tmp_path / "targets.yaml"
+    targets_path.write_text(TARGETS_YAML)
+    log_path = tmp_path / "applications_log.csv"
+    log_path.write_text(LOG_CSV)
+    profile_path = tmp_path / "relevance_profile.md"
+    profile_path.write_text("Test profile.")
+    resume_path = tmp_path / "resume.md"
+    resume_path.write_text("RESUME ARCHIVE")
+    answers_path = tmp_path / "answers.md"
+    answers_path.write_text("ANSWERS ARCHIVE")
+
+    def fake_greenhouse(company, board_token, fetch_json=None):
+        return [JobPosting(
+            source="greenhouse", company=company, title="Solutions Architect",
+            department="Solutions", location="London",
+            url="https://job-boards.greenhouse.io/co/1", posted_date=date(2026, 11, 26),
+        )]
+
+    def fake_lever(company, company_slug, fetch_json=None):
+        return []
+
+    import accio.tailoring as tailoring_module
+
+    monkeypatch.setattr(pipeline_module, "fetch_greenhouse_jobs", fake_greenhouse)
+    monkeypatch.setattr(pipeline_module, "fetch_lever_jobs", fake_lever)
+
+    def failing_generate_resume(posting, archive, api_call=None):
+        raise RuntimeError("simulated generation failure")
+
+    monkeypatch.setattr(tailoring_module, "generate_resume", failing_generate_resume)
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "accio", "--targets", str(targets_path), "--log", str(log_path),
+            "--profile", str(profile_path), "--resume-archive", str(resume_path),
+            "--answers-archive", str(answers_path),
+        ],
+    )
+
+    pipeline_module.main()
+
+    captured = capsys.readouterr()
+    assert "Solutions Architect" in captured.out  # ranked list still printed
+    assert "Tailoring failed" in captured.out + captured.err

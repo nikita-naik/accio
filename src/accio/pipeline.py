@@ -17,6 +17,7 @@ from accio.scoring import ScoredPosting, rank_postings
 from accio.sourcing.ashby import fetch_ashby_jobs
 from accio.sourcing.greenhouse import fetch_greenhouse_jobs
 from accio.sourcing.lever import fetch_lever_jobs
+from accio.tailoring import tailor_top_pick
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +106,8 @@ def main() -> None:
     )
     parser.add_argument("--profile", type=Path, default=Path("data/relevance_profile.md"))
     parser.add_argument("--top", type=int, default=5)
+    parser.add_argument("--resume-archive", type=Path, default=Path("data/repository-resume.md"))
+    parser.add_argument("--answers-archive", type=Path, default=Path("data/repository-application-answers.md"))
     args = parser.parse_args()
 
     try:
@@ -126,6 +129,20 @@ def main() -> None:
         )
         for reason in scored.reasons:
             print(f"    {reason}")
+
+    if ranked:
+        try:
+            materials = tailor_top_pick(ranked[0], args.resume_archive, args.answers_archive)
+        except Exception as exc:
+            print(f"Tailoring failed: {exc}", file=sys.stderr)
+        else:
+            print("\n--- Tailored Resume ---\n")
+            print(materials.resume_text)
+            print("\n--- Tailored Cover Letter ---\n")
+            print(materials.cover_letter_text)
+            print("\n--- Application Question Answers ---\n")
+            for label, answer in materials.question_answers:
+                print(f"{label}\n{answer}\n")
 
 
 if __name__ == "__main__":
