@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Send the day's top-ranked, tailored posting to the user over iMessage, read and classify their reply (approve / reject / edit / ambiguous), act on it (record approval, re-tailor and resend on reject, regenerate on edit), and implement the backlog so a second strong-fit role on the same day isn't silently lost to freshness decay.
+**Goal:** Send the day's top-ranked, tailored posting to the user over iMessage, read and classify their reply (approve / reject / edit / backlog-reference / ambiguous), act on it (record approval, re-tailor and resend on reject, regenerate on edit, genuinely queue-and-resurface a backlog reference made while something else is pending), and implement the backlog so a second strong-fit role on the same day isn't silently lost to freshness decay.
 
 **Architecture:** Two separate process invocations, not one long-running loop: a daily "send" step (`run_pipeline` → `tailor_top_pick`, both existing, now also sending and persisting state) and a frequently-polled "check replies" step (reads `~/Library/Messages/chat.db`, classifies via an LLM call, acts, resends as needed). State survives between the two as a small JSON file. Sending uses `osascript`/Messages.app; reading replies uses direct SQLite access to the Messages database, never AppleScript (confirmed less reliable for reading history). Edits reuse `tailoring.py`'s existing generation functions with the previous draft and feedback added to the prompt.
 
@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Only one active pending decision at a time. A backlog-item reply arriving while something else is pending is never acted on immediately.
+- Only one active pending decision at a time. A backlog-item reply arriving while something else is pending is never acted on immediately — it is recognized as its own classification category, genuinely stored, and automatically becomes the next pending decision once the current one clears. A backlog-item reply arriving with nothing currently pending is actioned immediately instead (there is nothing to defer around).
 - "Clears the quality bar" (triggers a backlog offer) means `relevance_tier == "strong fit"` specifically.
 - The backlog is re-offered via a one-line footer appended to other outgoing messages, never as its own separate, decision-demanding message.
 - Edit-triggered regeneration must reuse `tailoring.py`'s `ANTI_FABRICATION_INSTRUCTION` — a revised piece of material is held to the same non-fabrication standard as the original.
@@ -28,6 +28,8 @@
 - A reject that exhausts the day's entire remaining pool must send a distinct "nothing cleared today" message and clear the pending state, not silently do nothing or crash. (Task 9)
 - A `check-replies` run finding no new messages (the common case, most runs) must exit cleanly without sending anything or mutating state. (Task 9)
 - A `send-replies` run finding a decision is already pending (yesterday's send never got a reply) must not source fresh postings or double-send — it should no-op or log, not silently overwrite an unresolved decision. (Task 8)
+- A backlog-reference reply whose classified index doesn't resolve to a real backlog entry (stale index, backlog changed since the message arrived, or the classifier returned a malformed index) must not crash or silently act on the wrong entry — it must fall through to the same safe handling as an unrecognized reply. (Task 9)
+- A backlog-reference reply arriving when nothing is pending and the backlog is empty must not be treated as actionable (there's nothing to reference) — and, more generally, an unrecognized/ambiguous reply arriving with nothing pending must stay quiet rather than sending a "please clarify" message about a decision that was never sent. (Task 9)
 
 ---
 
@@ -139,7 +141,9 @@ git commit -m "Add structured relevance_tier field to ScoredPosting"
 
 **Interfaces:**
 - Consumes: `JobPosting` (`accio.models`); `ScoredPosting` (`accio.scoring`); `TailoredMaterials` (`accio.tailoring`).
-- Produces: `PendingDecision` (frozen dataclass: `posting: JobPosting`, `materials: TailoredMaterials`, `remaining_pool: list[ScoredPosting]`, `kind: str` — `"top_pick"` or `"backlog_offer"` — `sent_at: str` ISO timestamp); `BacklogEntry` (frozen dataclass: `posting: JobPosting`, `materials: TailoredMaterials`, `added_at: str`); `MessagingState` (frozen dataclass: `pending: PendingDecision | None`, `backlog: list[BacklogEntry]`, `queued_offers: list[ScoredPosting]`, `last_checked_at: str | None`); `load_state(path: Path) -> MessagingState`; `save_state(state: MessagingState, path: Path) -> None`.
+- Produces: `PendingDecision` (frozen dataclass: `posting: JobPosting`, `materials: TailoredMaterials`, `remaining_pool: list[ScoredPosting]`, `kind: str` — `"top_pick"` or `"backlog_offer"` — `sent_at: str` ISO timestamp); `BacklogEntry` (frozen dataclass: `posting: JobPosting`, `materials: TailoredMaterials`, `added_at: str`); `QueuedBacklogRequest` (frozen dataclass: `posting_url: str`, `requested_at: str` — a user's explicit ask to revisit a named backlog item, made while something else was pending, referenced by the posting's own stable `url` rather than a list position so it still resolves correctly if the backlog's order or contents change before the request is popped); `MessagingState` (frozen dataclass: `pending: PendingDecision | None`, `backlog: list[BacklogEntry]`, `queued_offers: list[ScoredPosting]`, `last_checked_at: str | None`, `queued_backlog_requests: list[QueuedBacklogRequest] = field(default_factory=list)` — trailing default, same pattern as `ScoredPosting.relevance_tier`, so every existing call site that doesn't mention it keeps working unchanged); `load_state(path: Path) -> MessagingState`; `save_state(state: MessagingState, path: Path) -> None`.
+
+`queued_backlog_requests` is distinct from `queued_offers`: `queued_offers` holds same-day strong-fit postings the send step found but hasn't offered yet (system-initiated); `queued_backlog_requests` holds the user's own explicit requests to revisit something already sitting in `backlog`, made while a different decision was pending (user-initiated). Task 9 gives user-initiated requests priority — they're popped and promoted to `pending` before any system-initiated `queued_offers` entry.
 
 `JobPosting`/`ScoredPosting`/`TailoredMaterials` are frozen dataclasses with simple field types, but dates need explicit ISO conversion and `question_answers` is a `list[tuple[str, str]]` (tuples don't round-trip through JSON — they come back as lists and must be converted back).
 
@@ -153,6 +157,7 @@ from accio.messaging_state import (
     BacklogEntry,
     MessagingState,
     PendingDecision,
+    QueuedBacklogRequest,
     load_state,
     save_state,
 )
@@ -207,6 +212,26 @@ def test_save_and_load_state_round_trips_backlog_and_queued_offers(tmp_path):
     loaded = load_state(path)
 
     assert loaded == state
+
+
+def test_messaging_state_queued_backlog_requests_defaults_to_empty_list():
+    state = MessagingState(pending=None, backlog=[], queued_offers=[], last_checked_at=None)
+
+    assert state.queued_backlog_requests == []
+
+
+def test_save_and_load_state_round_trips_queued_backlog_requests(tmp_path):
+    request = QueuedBacklogRequest(posting_url="https://example.com/backlogged", requested_at="2026-11-29T09:30:00")
+    state = MessagingState(
+        pending=None, backlog=[], queued_offers=[], last_checked_at=None,
+        queued_backlog_requests=[request],
+    )
+    path = tmp_path / "state.json"
+
+    save_state(state, path)
+    loaded = load_state(path)
+
+    assert loaded == state
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
@@ -220,7 +245,7 @@ Expected: FAIL — `ModuleNotFoundError: No module named 'accio.messaging_state'
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import date
 from pathlib import Path
 
@@ -246,11 +271,18 @@ class BacklogEntry:
 
 
 @dataclass(frozen=True)
+class QueuedBacklogRequest:
+    posting_url: str
+    requested_at: str
+
+
+@dataclass(frozen=True)
 class MessagingState:
     pending: PendingDecision | None
     backlog: list[BacklogEntry]
     queued_offers: list[ScoredPosting]
     last_checked_at: str | None
+    queued_backlog_requests: list[QueuedBacklogRequest] = field(default_factory=list)
 
 
 def _posting_to_dict(posting: JobPosting) -> dict:
@@ -335,12 +367,21 @@ def _backlog_entry_from_dict(data: dict) -> BacklogEntry:
     )
 
 
+def _queued_backlog_request_to_dict(request: QueuedBacklogRequest) -> dict:
+    return {"posting_url": request.posting_url, "requested_at": request.requested_at}
+
+
+def _queued_backlog_request_from_dict(data: dict) -> QueuedBacklogRequest:
+    return QueuedBacklogRequest(posting_url=data["posting_url"], requested_at=data["requested_at"])
+
+
 def _state_to_dict(state: MessagingState) -> dict:
     return {
         "pending": _pending_to_dict(state.pending) if state.pending else None,
         "backlog": [_backlog_entry_to_dict(e) for e in state.backlog],
         "queued_offers": [_scored_to_dict(s) for s in state.queued_offers],
         "last_checked_at": state.last_checked_at,
+        "queued_backlog_requests": [_queued_backlog_request_to_dict(r) for r in state.queued_backlog_requests],
     }
 
 
@@ -350,6 +391,9 @@ def _state_from_dict(data: dict) -> MessagingState:
         backlog=[_backlog_entry_from_dict(e) for e in data["backlog"]],
         queued_offers=[_scored_from_dict(s) for s in data["queued_offers"]],
         last_checked_at=data["last_checked_at"],
+        queued_backlog_requests=[
+            _queued_backlog_request_from_dict(r) for r in data.get("queued_backlog_requests", [])
+        ],
     )
 
 
@@ -607,7 +651,9 @@ git commit -m "Add chat.db reading for new incoming messages"
 - Modify: `tests/test_messaging.py`
 
 **Interfaces:**
-- Produces: `CLASSIFICATION_TOOL: dict` (Anthropic strict tool-use schema); `build_classification_prompt(message_text: str, context: str) -> str`; `parse_classification(response: object) -> dict`; `classify_reply(message_text: str, context: str, api_call: Callable[[str, str], object] | None = None) -> dict` (returns `{"category": "approve"|"reject"|"edit"|"ambiguous", "edit_target": str, "feedback": str}` — `edit_target`/`feedback` are empty strings when `category != "edit"`); `_default_classification_api_call(system: str, prompt: str) -> object`.
+- Produces: `CLASSIFICATION_TOOL: dict` (Anthropic strict tool-use schema); `build_classification_prompt(message_text: str, context: str) -> str`; `parse_classification(response: object) -> dict`; `classify_reply(message_text: str, context: str, api_call: Callable[[str, str], object] | None = None) -> dict` (returns `{"category": "approve"|"reject"|"edit"|"backlog_reference"|"ambiguous", "edit_target": str, "feedback": str, "backlog_index": int}` — `edit_target`/`feedback` are empty strings when `category != "edit"`; `backlog_index` is `-1` when `category != "backlog_reference"`); `_default_classification_api_call(system: str, prompt: str) -> object`.
+
+`classify_reply`'s own signature is unchanged — it still just takes a message and a context string. Whether the caller's `context` mentions the backlog (so the model has something to match a `backlog_reference` reply against) is Task 9's responsibility, not this task's; this task only needs the schema to be able to express that category and an index when the context does include one.
 
 Same proven tool-use pattern as `relevance.py`'s `RELEVANCE_TOOL` and `tailoring.py`'s `ANSWERS_TOOL`: `tool_choice={"type": "auto"}` (never forced — rejected with a 400 on this model family), `"strict": True`, `"additionalProperties": False` on every object schema, an explicit prompt instruction to call the tool. `EARLY_STOP_REASONS` (already defined in this module's own file from Task 4... actually not yet — add it here, matching `relevance.py`/`tailoring.py`'s identical `{"max_tokens", "refusal"}` set).
 
@@ -621,8 +667,8 @@ CLASSIFICATION_TOOL = {
         "properties": {
             "category": {
                 "type": "string",
-                "enum": ["approve", "reject", "edit", "ambiguous"],
-                "description": "Use 'ambiguous' whenever the reply isn't clearly one of the other three.",
+                "enum": ["approve", "reject", "edit", "backlog_reference", "ambiguous"],
+                "description": "Use 'backlog_reference' when the reply is clearly about something listed as being in the backlog, not about whatever is currently pending. Use 'ambiguous' whenever it isn't clearly one of the other four.",
             },
             "edit_target": {
                 "type": "string",
@@ -633,8 +679,12 @@ CLASSIFICATION_TOOL = {
                 "type": "string",
                 "description": "The specific feedback to apply, only when category is 'edit'; empty string otherwise.",
             },
+            "backlog_index": {
+                "type": "integer",
+                "description": "0-based index into the backlog list named in the prompt, only when category is 'backlog_reference'; -1 otherwise.",
+            },
         },
-        "required": ["category", "edit_target", "feedback"],
+        "required": ["category", "edit_target", "feedback", "backlog_index"],
         "additionalProperties": False,
     },
 }
@@ -664,12 +714,12 @@ def test_build_classification_prompt_includes_message_and_context():
 
 def test_parse_classification_extracts_tool_use_input():
     response = _FakeToolResponse(content=[
-        _FakeToolUseBlock({"category": "approve", "edit_target": "", "feedback": ""})
+        _FakeToolUseBlock({"category": "approve", "edit_target": "", "feedback": "", "backlog_index": -1})
     ])
 
     result = parse_classification(response)
 
-    assert result == {"category": "approve", "edit_target": "", "feedback": ""}
+    assert result == {"category": "approve", "edit_target": "", "feedback": "", "backlog_index": -1}
 
 
 def test_parse_classification_raises_on_early_stop_reason():
@@ -682,12 +732,27 @@ def test_parse_classification_raises_on_early_stop_reason():
 def test_classify_reply_returns_edit_with_target_and_feedback():
     def fake_api_call(system, prompt):
         return _FakeToolResponse(content=[
-            _FakeToolUseBlock({"category": "edit", "edit_target": "cover_letter", "feedback": "make it shorter"})
+            _FakeToolUseBlock({"category": "edit", "edit_target": "cover_letter", "feedback": "make it shorter", "backlog_index": -1})
         ])
 
     result = classify_reply("can you shorten the cover letter?", "Pending: Role at Co", api_call=fake_api_call)
 
-    assert result == {"category": "edit", "edit_target": "cover_letter", "feedback": "make it shorter"}
+    assert result == {"category": "edit", "edit_target": "cover_letter", "feedback": "make it shorter", "backlog_index": -1}
+
+
+def test_classify_reply_returns_backlog_reference_with_index():
+    def fake_api_call(system, prompt):
+        return _FakeToolResponse(content=[
+            _FakeToolUseBlock({"category": "backlog_reference", "edit_target": "", "feedback": "", "backlog_index": 1})
+        ])
+
+    result = classify_reply(
+        "go ahead and submit the Palantir one from my backlog",
+        "Pending: Role at Co\nBacklog: [0] Role A at Co A, [1] Palantir Solutions Architect at Palantir",
+        api_call=fake_api_call,
+    )
+
+    assert result == {"category": "backlog_reference", "edit_target": "", "feedback": "", "backlog_index": 1}
 
 
 def test_classify_reply_raises_on_api_call_failure():
@@ -712,9 +777,11 @@ def build_classification_prompt(message_text: str, context: str) -> str:
     return (
         f"{context}\n\n"
         f"The user just replied: {message_text!r}\n\n"
-        "Classify this reply. Use 'ambiguous' whenever it isn't clearly an "
-        "approval, a rejection, or specific editing feedback -- never guess. "
-        "Call the classify_reply tool exactly once."
+        "Classify this reply. If a 'Backlog:' list is shown above and the reply is "
+        "clearly about one of those entries rather than whatever is pending, use "
+        "'backlog_reference' with that entry's index. Use 'ambiguous' whenever it "
+        "isn't clearly an approval, a rejection, specific editing feedback, or a "
+        "backlog reference -- never guess. Call the classify_reply tool exactly once."
     )
 
 
@@ -971,7 +1038,9 @@ git commit -m "Add edit-triggered regeneration for resume, cover letter, and ans
 
 **Interfaces:**
 - Consumes: `ScoredPosting` (`accio.scoring`); `TailoredMaterials` (`accio.tailoring`); `BacklogEntry` (`accio.messaging_state`).
-- Produces: `format_decision_message(scored: ScoredPosting, materials: TailoredMaterials) -> str`; `format_backlog_footer(backlog: list[BacklogEntry]) -> str` (returns `""` when `backlog` is empty); `format_pool_exhausted_message() -> str`; `format_clarification_message() -> str`; `format_approval_confirmation(posting: JobPosting) -> str`; `format_backlog_offer_message(scored: ScoredPosting, materials: TailoredMaterials) -> str`.
+- Produces: `format_decision_message(scored: ScoredPosting, materials: TailoredMaterials) -> str`; `format_backlog_footer(backlog: list[BacklogEntry]) -> str` (returns `""` when `backlog` is empty); `format_pool_exhausted_message() -> str`; `format_clarification_message() -> str`; `format_approval_confirmation(posting: JobPosting) -> str`; `format_backlog_offer_message(scored: ScoredPosting, materials: TailoredMaterials) -> str`; `format_backlog_offer_message_from_entry(entry: BacklogEntry) -> str`.
+
+The last one is a small necessary addition driven by Task 9's real backlog-queueing mechanism: `format_backlog_offer_message` takes a `ScoredPosting` (score + reasons, available only for a same-day find), but resurfacing an existing `BacklogEntry` later — either because the user explicitly asked for it or because it's the next queued request once `pending` clears — has no score to show, only the posting and its already-tailored materials. Rather than force-fitting a fake `ScoredPosting`, this is a second, simpler formatting function for that case.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1036,6 +1105,15 @@ def test_format_backlog_offer_message_names_the_posting_and_includes_materials()
 
     assert "Backup Role" in message
     assert "resume" in message
+
+
+def test_format_backlog_offer_message_from_entry_names_the_posting_and_includes_materials():
+    entry = BacklogEntry(posting=_posting("Palantir Role"), materials=_materials(), added_at="2026-11-28T09:00:00")
+
+    message = format_backlog_offer_message_from_entry(entry)
+
+    assert "Palantir Role" in message
+    assert "resume" in message
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
@@ -1099,6 +1177,16 @@ def format_backlog_offer_message(scored: ScoredPosting, materials: TailoredMater
         f"Submit this one too today, or hold it in your backlog?"
     )
     return f"{header}\n\n{_format_materials(materials)}"
+
+
+def format_backlog_offer_message_from_entry(entry: BacklogEntry) -> str:
+    posting = entry.posting
+    header = (
+        f"Following up on your backlog: {posting.title} at {posting.company} ({posting.location})\n"
+        f"{posting.url}\n\n"
+        f"Submit this one, or hold it in your backlog a bit longer?"
+    )
+    return f"{header}\n\n{_format_materials(entry.materials)}"
 ```
 
 - [ ] **Step 4: Run tests to verify they pass**
@@ -1133,7 +1221,7 @@ If a decision is already pending (a previous send never got a reply), this must 
 import logging
 
 from accio import messaging as messaging_module
-from accio.messaging_state import MessagingState, PendingDecision, load_state
+from accio.messaging_state import BacklogEntry, MessagingState, PendingDecision, load_state
 
 
 def test_run_send_step_sends_and_persists_pending_decision(tmp_path, monkeypatch):
@@ -1325,12 +1413,12 @@ git commit -m "Add send-step orchestrator"
 - Modify: `tests/test_messaging.py`
 
 **Interfaces:**
-- Consumes: everything from Tasks 2-8.
-- Produces: `run_check_replies_step(state_path: Path, resume_archive_path: Path, answers_archive_path: Path, recipient: str, db_path: Path | None = None, query_call=None, classify_api_call=None, revise_resume_api_call=None, revise_cover_letter_api_call=None, revise_answers_api_call=None, send_call=None, now: str | None = None) -> None`.
+- Consumes: everything from Tasks 2-8, plus `format_backlog_offer_message_from_entry` (a small necessary addition to Task 7 — see that task's note).
+- Produces: `run_check_replies_step(state_path: Path, resume_archive_path: Path, answers_archive_path: Path, recipient: str, db_path: Path | None = None, query_call=None, classify_api_call=None, revise_resume_api_call=None, revise_cover_letter_api_call=None, revise_answers_api_call=None, send_call=None, now: str | None = None) -> None`; `_build_reply_context(pending: PendingDecision | None, backlog: list[BacklogEntry]) -> str`.
 
-This task owns three Review Focus items: a run with no new messages must exit cleanly without sending or mutating state; a reject that exhausts `remaining_pool` must send the exhausted message and clear `pending`; an edit reply whose target can't be confidently identified must not silently edit the wrong material (handled by the classifier's own `ambiguous` category — if `edit_target` doesn't match a recognized value, this task's dispatch treats it as unrecognized and falls through to the ambiguous-clarification path rather than guessing a target). After `pending` clears (approved or exhausted), if `queued_offers` is non-empty, promote the first one to `pending` as a `"backlog_offer"` kind and send the offer message — this is itself just the next pending decision, asked sequentially, never bundled with anything else.
+This task owns five Review Focus items (see the plan header): a run with no new messages must exit cleanly without sending or mutating state; a reject that exhausts `remaining_pool` must send the exhausted message and clear `pending`; an edit reply whose target can't be confidently identified must not silently edit the wrong material (handled by the classifier's own `ambiguous` category — if `edit_target` doesn't match a recognized value, this task's dispatch treats it as unrecognized and falls through to the ambiguous-clarification path rather than guessing a target); a `backlog_reference` reply whose index doesn't resolve to a real backlog entry must fall through the same way, never crash or act on the wrong entry; an unrecognized/ambiguous reply arriving with nothing pending must stay quiet rather than asking the user to clarify a decision that was never sent.
 
-**Design simplification, worth flagging explicitly:** the design doc's "what's left to the builder" list named "exact backlog-item reply recognition (distinguishing 'this reply is about my current pending decision' from 'this reply is about something named in my backlog footer')" as an open item. This task does not build that recognition as a separate mechanism — `classify_reply` is always given the *current pending* decision as its only context, so a reply that was actually about something named in the backlog footer has no path to being specially recognized; it simply comes back `"ambiguous"` (since it won't read as approve/reject/edit relative to the pending item) and gets the same clarification message as any other unclear reply. This satisfies the resolved requirement ("not acted on immediately") through the simplest available mechanism, without adding a second classification dimension — but it means the user can't actually act on a backlog item by name while something else is pending; they'd need to wait for a clarification round, or for the pending slot to clear. If this isn't what the user had in mind, revisit this task's dispatch before building it.
+**Real backlog queueing (not the simplified fallback an earlier draft of this task used):** `classify_reply` is now given both the pending decision *and* the current backlog (via `_build_reply_context`), so a reply naming something in the backlog is recognized as its own `backlog_reference` category — never silently folded into `ambiguous`. If something else is pending when that happens, the request is genuinely stored (`MessagingState.queued_backlog_requests`, referencing the entry by its posting's `url` — the entry itself stays in `backlog` untouched until the request is actually resolved) and acknowledged, not questioned. Once the pending slot clears for any reason, queued backlog requests are checked and promoted *before* `queued_offers` — a request the user explicitly made takes priority over a same-day offer they never asked about. If a `backlog_reference` reply arrives with nothing currently pending, it's actioned immediately (promoted straight to `pending`) instead of being queued, since there's nothing to defer around.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1373,7 +1461,7 @@ def test_run_check_replies_step_approves_and_promotes_queued_offer(tmp_path, mon
     sends = []
     monkeypatch.setattr(
         messaging_module, "classify_reply",
-        lambda text, context, api_call=None: {"category": "approve", "edit_target": "", "feedback": ""},
+        lambda text, context, api_call=None: {"category": "approve", "edit_target": "", "feedback": "", "backlog_index": -1},
     )
     monkeypatch.setattr(messaging_module, "tailor_top_pick", lambda *a, **k: _materials())
 
@@ -1402,7 +1490,7 @@ def test_run_check_replies_step_rejects_and_pulls_next_candidate(tmp_path, monke
     sends = []
     monkeypatch.setattr(
         messaging_module, "classify_reply",
-        lambda text, context, api_call=None: {"category": "reject", "edit_target": "", "feedback": ""},
+        lambda text, context, api_call=None: {"category": "reject", "edit_target": "", "feedback": "", "backlog_index": -1},
     )
     monkeypatch.setattr(messaging_module, "tailor_top_pick", lambda *a, **k: _materials())
 
@@ -1428,7 +1516,7 @@ def test_run_check_replies_step_rejects_last_candidate_and_clears_pending(tmp_pa
     sends = []
     monkeypatch.setattr(
         messaging_module, "classify_reply",
-        lambda text, context, api_call=None: {"category": "reject", "edit_target": "", "feedback": ""},
+        lambda text, context, api_call=None: {"category": "reject", "edit_target": "", "feedback": "", "backlog_index": -1},
     )
 
     messaging_module.run_check_replies_step(
@@ -1451,7 +1539,7 @@ def test_run_check_replies_step_edits_cover_letter_and_keeps_pending(tmp_path, m
     sends = []
     monkeypatch.setattr(
         messaging_module, "classify_reply",
-        lambda text, context, api_call=None: {"category": "edit", "edit_target": "cover_letter", "feedback": "shorter"},
+        lambda text, context, api_call=None: {"category": "edit", "edit_target": "cover_letter", "feedback": "shorter", "backlog_index": -1},
     )
     monkeypatch.setattr(messaging_module, "revise_cover_letter", lambda *a, **k: "REVISED LETTER")
 
@@ -1477,7 +1565,7 @@ def test_run_check_replies_step_sends_clarification_for_ambiguous_reply(tmp_path
     sends = []
     monkeypatch.setattr(
         messaging_module, "classify_reply",
-        lambda text, context, api_call=None: {"category": "ambiguous", "edit_target": "", "feedback": ""},
+        lambda text, context, api_call=None: {"category": "ambiguous", "edit_target": "", "feedback": "", "backlog_index": -1},
     )
 
     messaging_module.run_check_replies_step(
@@ -1505,7 +1593,7 @@ def test_run_check_replies_step_treats_unrecognized_edit_target_as_ambiguous(tmp
     sends = []
     monkeypatch.setattr(
         messaging_module, "classify_reply",
-        lambda text, context, api_call=None: {"category": "edit", "edit_target": "", "feedback": "make it better"},
+        lambda text, context, api_call=None: {"category": "edit", "edit_target": "", "feedback": "make it better", "backlog_index": -1},
     )
 
     messaging_module.run_check_replies_step(
@@ -1518,6 +1606,179 @@ def test_run_check_replies_step_treats_unrecognized_edit_target_as_ambiguous(tmp
     assert any("clarify" in s.lower() for s in sends)
     state = load_state(state_path)
     assert state.pending.materials == _materials()  # unchanged -- nothing was revised
+
+
+from accio.messaging_state import QueuedBacklogRequest
+
+
+def test_run_check_replies_step_queues_backlog_reference_while_pending(tmp_path, monkeypatch):
+    state_path = tmp_path / "state.json"
+    pending = PendingDecision(posting=_posting("Databricks Role"), materials=_materials(), remaining_pool=[], kind="top_pick", sent_at="2026-11-29T09:00:00")
+    backlog_entry = BacklogEntry(posting=_posting("Palantir Role"), materials=_materials(), added_at="2026-11-28T09:00:00")
+    from accio.messaging_state import save_state
+    save_state(MessagingState(pending=pending, backlog=[backlog_entry], queued_offers=[], last_checked_at=None), state_path)
+
+    sends = []
+    monkeypatch.setattr(
+        messaging_module, "classify_reply",
+        lambda text, context, api_call=None: {"category": "backlog_reference", "edit_target": "", "feedback": "", "backlog_index": 0},
+    )
+
+    messaging_module.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=lambda db_path: [("go ahead and submit the Palantir one", 819319500000000000)],
+        send_call=lambda text, recipient: sends.append(text),
+        now="2026-11-29T10:00:00",
+    )
+
+    assert any("Palantir Role" in s for s in sends)  # acknowledgment, not a question
+    assert not any("clarify" in s.lower() for s in sends)
+    state = load_state(state_path)
+    assert state.pending.posting.title == "Databricks Role"  # unchanged, still pending
+    assert len(state.backlog) == 1  # entry stays in backlog until the request is actually resolved
+    assert [r.posting_url for r in state.queued_backlog_requests] == [backlog_entry.posting.url]
+
+
+def test_run_check_replies_step_promotes_queued_backlog_request_once_pending_clears(tmp_path, monkeypatch):
+    state_path = tmp_path / "state.json"
+    pending = PendingDecision(posting=_posting("Databricks Role"), materials=_materials(), remaining_pool=[], kind="top_pick", sent_at="2026-11-29T09:00:00")
+    backlog_entry = BacklogEntry(posting=_posting("Palantir Role"), materials=_materials(), added_at="2026-11-28T09:00:00")
+    queued_request = QueuedBacklogRequest(posting_url=backlog_entry.posting.url, requested_at="2026-11-29T09:30:00")
+    from accio.messaging_state import save_state
+    save_state(
+        MessagingState(pending=pending, backlog=[backlog_entry], queued_offers=[], last_checked_at=None, queued_backlog_requests=[queued_request]),
+        state_path,
+    )
+
+    sends = []
+    monkeypatch.setattr(
+        messaging_module, "classify_reply",
+        lambda text, context, api_call=None: {"category": "approve", "edit_target": "", "feedback": "", "backlog_index": -1},
+    )
+    monkeypatch.setattr(messaging_module, "tailor_top_pick", lambda *a, **k: _materials())
+
+    messaging_module.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=lambda db_path: [("yes", 819319500000000000)],
+        send_call=lambda text, recipient: sends.append(text),
+        now="2026-11-29T10:00:00",
+    )
+
+    assert any("Databricks Role" in s for s in sends)  # approval confirmation
+    assert any("Palantir Role" in s for s in sends)  # the queued request, promoted
+    state = load_state(state_path)
+    assert state.pending.posting.title == "Palantir Role"
+    assert state.pending.kind == "backlog_offer"
+    assert state.queued_backlog_requests == []
+    assert state.backlog == []  # removed from backlog once promoted
+
+
+def test_run_check_replies_step_prioritizes_queued_backlog_request_over_queued_offers(tmp_path, monkeypatch):
+    state_path = tmp_path / "state.json"
+    pending = PendingDecision(posting=_posting("Top Pick"), materials=_materials(), remaining_pool=[], kind="top_pick", sent_at="2026-11-29T09:00:00")
+    backlog_entry = BacklogEntry(posting=_posting("Requested Role"), materials=_materials(), added_at="2026-11-28T09:00:00")
+    queued_request = QueuedBacklogRequest(posting_url=backlog_entry.posting.url, requested_at="2026-11-29T09:30:00")
+    same_day_offer = ScoredPosting(posting=_posting("Same-Day Offer"), score=15.0, reasons=[], relevance_tier="strong fit")
+    from accio.messaging_state import save_state
+    save_state(
+        MessagingState(
+            pending=pending, backlog=[backlog_entry], queued_offers=[same_day_offer],
+            last_checked_at=None, queued_backlog_requests=[queued_request],
+        ),
+        state_path,
+    )
+
+    sends = []
+    monkeypatch.setattr(
+        messaging_module, "classify_reply",
+        lambda text, context, api_call=None: {"category": "approve", "edit_target": "", "feedback": "", "backlog_index": -1},
+    )
+    monkeypatch.setattr(messaging_module, "tailor_top_pick", lambda *a, **k: _materials())
+
+    messaging_module.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=lambda db_path: [("yes", 819319500000000000)],
+        send_call=lambda text, recipient: sends.append(text),
+        now="2026-11-29T10:00:00",
+    )
+
+    state = load_state(state_path)
+    assert state.pending.posting.title == "Requested Role"  # the explicit request wins
+    assert [o.posting.title for o in state.queued_offers] == ["Same-Day Offer"]  # untouched, still waiting its turn
+
+
+def test_run_check_replies_step_actions_backlog_reference_immediately_when_nothing_pending(tmp_path, monkeypatch):
+    state_path = tmp_path / "state.json"
+    backlog_entry = BacklogEntry(posting=_posting("Palantir Role"), materials=_materials(), added_at="2026-11-28T09:00:00")
+    from accio.messaging_state import save_state
+    save_state(MessagingState(pending=None, backlog=[backlog_entry], queued_offers=[], last_checked_at="2026-11-28T09:00:00"), state_path)
+
+    sends = []
+    monkeypatch.setattr(
+        messaging_module, "classify_reply",
+        lambda text, context, api_call=None: {"category": "backlog_reference", "edit_target": "", "feedback": "", "backlog_index": 0},
+    )
+
+    messaging_module.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=lambda db_path: [("submit the Palantir one", 819319500000000000)],
+        send_call=lambda text, recipient: sends.append(text),
+        now="2026-11-29T10:00:00",
+    )
+
+    state = load_state(state_path)
+    assert state.pending.posting.title == "Palantir Role"  # actioned immediately, not queued
+    assert state.queued_backlog_requests == []
+    assert state.backlog == []
+
+
+def test_run_check_replies_step_treats_out_of_range_backlog_index_as_unrecognized(tmp_path, monkeypatch):
+    state_path = tmp_path / "state.json"
+    pending = PendingDecision(posting=_posting("Top Pick"), materials=_materials(), remaining_pool=[], kind="top_pick", sent_at="2026-11-29T09:00:00")
+    backlog_entry = BacklogEntry(posting=_posting("Backlog Role"), materials=_materials(), added_at="2026-11-28T09:00:00")
+    from accio.messaging_state import save_state
+    save_state(MessagingState(pending=pending, backlog=[backlog_entry], queued_offers=[], last_checked_at=None), state_path)
+
+    sends = []
+    monkeypatch.setattr(
+        messaging_module, "classify_reply",
+        lambda text, context, api_call=None: {"category": "backlog_reference", "edit_target": "", "feedback": "", "backlog_index": 7},
+    )
+
+    messaging_module.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=lambda db_path: [("something unclear", 819319500000000000)],
+        send_call=lambda text, recipient: sends.append(text),
+        now="2026-11-29T10:00:00",
+    )
+
+    assert any("clarify" in s.lower() for s in sends)
+    state = load_state(state_path)
+    assert state.pending.posting.title == "Top Pick"  # unchanged
+    assert state.queued_backlog_requests == []  # nothing queued from a bad index
+
+
+def test_run_check_replies_step_stays_quiet_on_unrecognized_reply_when_nothing_pending(tmp_path, monkeypatch):
+    state_path = tmp_path / "state.json"
+    backlog_entry = BacklogEntry(posting=_posting("Backlog Role"), materials=_materials(), added_at="2026-11-28T09:00:00")
+    from accio.messaging_state import save_state
+    save_state(MessagingState(pending=None, backlog=[backlog_entry], queued_offers=[], last_checked_at="2026-11-28T09:00:00"), state_path)
+
+    monkeypatch.setattr(
+        messaging_module, "classify_reply",
+        lambda text, context, api_call=None: {"category": "ambiguous", "edit_target": "", "feedback": "", "backlog_index": -1},
+    )
+
+    messaging_module.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=lambda db_path: [("something unrelated", 819319500000000000)],
+        send_call=lambda text, recipient: (_ for _ in ()).throw(AssertionError("should not send anything")),
+        now="2026-11-29T10:00:00",
+    )
+
+    state = load_state(state_path)
+    assert state.pending is None
+    assert state.backlog == [backlog_entry]  # unchanged
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
@@ -1527,9 +1788,24 @@ Expected: FAIL — `AttributeError`, `run_check_replies_step` doesn't exist yet.
 
 - [ ] **Step 3: Implement in `src/accio/messaging.py`**
 
-A queued offer was only ever scored, never tailored (tailoring only ever runs on the day's single top pick in `run_send_step`). Promoting one to `pending` means tailoring it fresh first — the final block below does this inline with `tailor_top_pick`, rather than via a separate helper, since there's only one call site.
+A queued offer (from `queued_offers`) was only ever scored, never tailored (tailoring only ever runs on the day's single top pick in `run_send_step`) — promoting one to `pending` means tailoring it fresh first. A queued *backlog request* promotion, and an immediate backlog-reference action with nothing pending, both already have real materials sitting on the `BacklogEntry` itself (tailored back when the posting was first added to the backlog) — no fresh tailoring needed there.
+
+`messaging.py` has `from __future__ import annotations` (Task 3), so `BacklogEntry` appearing only in type hints here (`list[BacklogEntry]`) needs no runtime import. `QueuedBacklogRequest` is different — it's actually constructed here (`QueuedBacklogRequest(posting_url=..., requested_at=...)`), so it must be added to this module's existing `from accio.messaging_state import ...` line (alongside `MessagingState, PendingDecision, load_state, save_state`).
 
 ```python
+def _build_reply_context(pending: PendingDecision | None, backlog: list[BacklogEntry]) -> str:
+    if pending is not None:
+        lines = [f"Pending: {pending.posting.title} at {pending.posting.company}"]
+    else:
+        lines = ["Nothing is currently pending."]
+    if backlog:
+        entries = ", ".join(
+            f"[{i}] {entry.posting.title} at {entry.posting.company}" for i, entry in enumerate(backlog)
+        )
+        lines.append(f"Backlog: {entries}")
+    return "\n".join(lines)
+
+
 def run_check_replies_step(
     state_path: Path,
     resume_archive_path: Path,
@@ -1549,24 +1825,69 @@ def run_check_replies_step(
 ) -> None:
     now = now or datetime.now().isoformat()
     state = load_state(state_path)
-    if state.pending is None:
+    if state.pending is None and not state.backlog:
         return
 
-    since = state.last_checked_at or state.pending.sent_at
+    since = state.last_checked_at or (state.pending.sent_at if state.pending else "1970-01-01T00:00:00")
     messages = fetch_new_messages(since, db_path=db_path, query_call=query_call)
     if not messages:
         return
 
     latest = messages[-1]
-    context = f"Pending: {state.pending.posting.title} at {state.pending.posting.company}"
+    context = _build_reply_context(state.pending, state.backlog)
     classification = classify_reply(latest["text"], context, api_call=classify_api_call)
+    category = classification["category"]
+
+    if category == "backlog_reference":
+        index = classification["backlog_index"]
+        if 0 <= index < len(state.backlog):
+            entry = state.backlog[index]
+            if state.pending is not None:
+                send_imessage(
+                    f"Got it -- I'll come back to {entry.posting.title} at {entry.posting.company} "
+                    f"once we've sorted {state.pending.posting.title}.",
+                    recipient, send_call,
+                )
+                new_request = QueuedBacklogRequest(posting_url=entry.posting.url, requested_at=now)
+                save_state(
+                    MessagingState(
+                        pending=state.pending, backlog=state.backlog, queued_offers=state.queued_offers,
+                        last_checked_at=now,
+                        queued_backlog_requests=[*state.queued_backlog_requests, new_request],
+                    ),
+                    state_path,
+                )
+                return
+            new_backlog = [e for e in state.backlog if e.posting.url != entry.posting.url]
+            send_imessage(format_backlog_offer_message_from_entry(entry), recipient, send_call)
+            save_state(
+                MessagingState(
+                    pending=PendingDecision(posting=entry.posting, materials=entry.materials, remaining_pool=[], kind="backlog_offer", sent_at=now),
+                    backlog=new_backlog, queued_offers=state.queued_offers,
+                    last_checked_at=now, queued_backlog_requests=state.queued_backlog_requests,
+                ),
+                state_path,
+            )
+            return
+        # The index didn't resolve to a real entry -- treat as unrecognized.
+        category = "ambiguous"
+
+    if state.pending is None:
+        # Nothing actionable, and nothing pending to clarify about -- stay quiet.
+        save_state(
+            MessagingState(
+                pending=None, backlog=state.backlog, queued_offers=state.queued_offers,
+                last_checked_at=now, queued_backlog_requests=state.queued_backlog_requests,
+            ),
+            state_path,
+        )
+        return
 
     pending = state.pending
-    category = classification["category"]
 
     if category == "approve":
         send_imessage(format_approval_confirmation(pending.posting), recipient, send_call)
-        state = MessagingState(pending=None, backlog=state.backlog, queued_offers=state.queued_offers, last_checked_at=now)
+        state = MessagingState(pending=None, backlog=state.backlog, queued_offers=state.queued_offers, last_checked_at=now, queued_backlog_requests=state.queued_backlog_requests)
 
     elif category == "reject":
         if pending.remaining_pool:
@@ -1576,10 +1897,11 @@ def run_check_replies_step(
             state = MessagingState(
                 pending=PendingDecision(posting=next_candidate.posting, materials=materials, remaining_pool=rest_pool, kind="top_pick", sent_at=now),
                 backlog=state.backlog, queued_offers=state.queued_offers, last_checked_at=now,
+                queued_backlog_requests=state.queued_backlog_requests,
             )
         else:
             send_imessage(format_pool_exhausted_message(), recipient, send_call)
-            state = MessagingState(pending=None, backlog=state.backlog, queued_offers=state.queued_offers, last_checked_at=now)
+            state = MessagingState(pending=None, backlog=state.backlog, queued_offers=state.queued_offers, last_checked_at=now, queued_backlog_requests=state.queued_backlog_requests)
 
     elif category == "edit" and classification["edit_target"] in ("resume", "cover_letter", "answers"):
         posting = pending.posting
@@ -1606,11 +1928,33 @@ def run_check_replies_step(
         state = MessagingState(
             pending=PendingDecision(posting=pending.posting, materials=materials, remaining_pool=pending.remaining_pool, kind=pending.kind, sent_at=pending.sent_at),
             backlog=state.backlog, queued_offers=state.queued_offers, last_checked_at=now,
+            queued_backlog_requests=state.queued_backlog_requests,
         )
 
     else:
         send_imessage(format_clarification_message(), recipient, send_call)
-        state = MessagingState(pending=state.pending, backlog=state.backlog, queued_offers=state.queued_offers, last_checked_at=now)
+        state = MessagingState(pending=state.pending, backlog=state.backlog, queued_offers=state.queued_offers, last_checked_at=now, queued_backlog_requests=state.queued_backlog_requests)
+
+    # Queued backlog requests (explicit, user-initiated) take priority over
+    # queued_offers (same-day strong-fit postings the user never asked about).
+    if state.pending is None and state.queued_backlog_requests:
+        next_request, *rest_requests = state.queued_backlog_requests
+        entry = next((e for e in state.backlog if e.posting.url == next_request.posting_url), None)
+        if entry is not None:
+            new_backlog = [e for e in state.backlog if e.posting.url != next_request.posting_url]
+            send_imessage(format_backlog_offer_message_from_entry(entry), recipient, send_call)
+            state = MessagingState(
+                pending=PendingDecision(posting=entry.posting, materials=entry.materials, remaining_pool=[], kind="backlog_offer", sent_at=now),
+                backlog=new_backlog, queued_offers=state.queued_offers,
+                last_checked_at=now, queued_backlog_requests=rest_requests,
+            )
+        else:
+            # The entry vanished from the backlog since it was requested --
+            # drop the stale request and fall through to queued_offers below.
+            state = MessagingState(
+                pending=state.pending, backlog=state.backlog, queued_offers=state.queued_offers,
+                last_checked_at=now, queued_backlog_requests=rest_requests,
+            )
 
     if state.pending is None and state.queued_offers:
         next_offer, *rest = state.queued_offers
@@ -1623,6 +1967,7 @@ def run_check_replies_step(
         state = MessagingState(
             pending=PendingDecision(posting=next_offer.posting, materials=offer_materials, remaining_pool=[], kind="backlog_offer", sent_at=now),
             backlog=state.backlog, queued_offers=rest, last_checked_at=now,
+            queued_backlog_requests=state.queued_backlog_requests,
         )
 
     save_state(state, state_path)
