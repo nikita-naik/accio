@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import date, datetime
 from typing import Callable
 
@@ -7,7 +8,7 @@ import requests
 
 from accio.models import JobPosting
 
-GREENHOUSE_URL = "https://boards-api.greenhouse.io/v1/boards/{board_token}/jobs"
+GREENHOUSE_URL = "https://boards-api.greenhouse.io/v1/boards/{board_token}/jobs?content=true"
 
 
 def fetch_greenhouse_jobs(
@@ -31,9 +32,17 @@ def fetch_greenhouse_jobs(
                 location=(job.get("location") or {}).get("name", ""),
                 url=job["absolute_url"],
                 posted_date=_parse_date(job.get("updated_at")),
+                description=_strip_html(job.get("content")),
             )
         )
     return postings
+
+
+def _strip_html(html: str | None) -> str:
+    if not html:
+        return ""
+    text = re.sub(r"<[^>]+>", " ", html)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def _default_fetch_json(url: str) -> dict:
