@@ -126,8 +126,11 @@ Greenhouse's job-board API only returns a posting's `content` HTML field when th
 
 - [ ] **Step 1: Write the failing tests**
 
+First, update the existing `test_fetch_greenhouse_jobs_requests_correct_url` test — it currently asserts the URL *without* `content=true`, with a comment explaining why; both the assertion and the comment are now wrong and must change:
+
 ```python
-def test_fetch_greenhouse_jobs_requests_content_true():
+# Replace this existing test's body:
+def test_fetch_greenhouse_jobs_requests_correct_url():
     captured_urls = []
 
     def fake_fetch(url):
@@ -136,11 +139,34 @@ def test_fetch_greenhouse_jobs_requests_content_true():
 
     fetch_greenhouse_jobs("Co", "co-token", fetch_json=fake_fetch)
 
+    # No `content=true` -- nothing consumes the full job-description HTML
+    # that param fetches, so it's dead weight on every request.
+    assert captured_urls == [
+        "https://boards-api.greenhouse.io/v1/boards/co-token/jobs"
+    ]
+```
+
+```python
+# With this (same test name, new assertion and comment):
+def test_fetch_greenhouse_jobs_requests_correct_url():
+    captured_urls = []
+
+    def fake_fetch(url):
+        captured_urls.append(url)
+        return {"jobs": []}
+
+    fetch_greenhouse_jobs("Co", "co-token", fetch_json=fake_fetch)
+
+    # `content=true` is required to get the job description's HTML --
+    # consumed by fetch_greenhouse_jobs to populate JobPosting.description.
     assert captured_urls == [
         "https://boards-api.greenhouse.io/v1/boards/co-token/jobs?content=true"
     ]
+```
 
+Then add these two new tests:
 
+```python
 def test_fetch_greenhouse_jobs_strips_html_content_to_plain_text():
     fake_response = {
         "jobs": [
@@ -178,7 +204,7 @@ def test_fetch_greenhouse_jobs_handles_missing_content_field():
     assert postings[0].description == ""
 ```
 
-Replace the existing `test_fetch_greenhouse_jobs_requests_correct_url` test's expected URL string with the new `?content=true`-suffixed one (it currently asserts the URL without the query param — that assertion must change to match the new URL, or the two tests conflict). Add the two new tests above it in the file.
+All three tests above go in `tests/test_sourcing_greenhouse.py`: the updated `test_fetch_greenhouse_jobs_requests_correct_url` replaces its existing body in place, and the two new tests (`test_fetch_greenhouse_jobs_strips_html_content_to_plain_text`, `test_fetch_greenhouse_jobs_handles_missing_content_field`) are added alongside the other tests in the file.
 
 - [ ] **Step 2: Run tests to verify they fail**
 
