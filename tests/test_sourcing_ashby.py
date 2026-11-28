@@ -195,6 +195,33 @@ def test_fetch_ashby_application_questions_handles_null_job_posting():
     assert questions == []
 
 
+def test_fetch_ashby_jobs_captures_ats_ids():
+    fake_response = {
+        "jobs": [
+            {
+                "id": "977e6184-2dc4-422b-8ab3-bc26bb73f778",
+                "title": "Role",
+                "jobUrl": "https://jobs.ashbyhq.com/harvey/977e6184-2dc4-422b-8ab3-bc26bb73f778",
+            }
+        ],
+        "apiVersion": "1",
+    }
+
+    postings = fetch_ashby_jobs("Harvey", "harvey", fetch_json=lambda url: fake_response)
+
+    assert postings[0].ats_board_token == "harvey"
+    assert postings[0].ats_job_id == "977e6184-2dc4-422b-8ab3-bc26bb73f778"
+
+
+def test_fetch_ashby_jobs_leaves_ats_job_id_none_when_id_absent():
+    fake_response = {"jobs": [{"title": "Role", "jobUrl": "https://x"}], "apiVersion": "1"}
+
+    postings = fetch_ashby_jobs("Co", "co", fetch_json=lambda url: fake_response)
+
+    assert postings[0].ats_board_token == "co"
+    assert postings[0].ats_job_id is None
+
+
 def test_ashby_query_selects_field_json_scalar_via_inline_fragment():
     # `field` is a JSON scalar on the real API: selecting subfields on it
     # (`field { title type }`) is a GraphQL validation error. It must be

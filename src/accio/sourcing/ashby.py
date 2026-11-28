@@ -50,6 +50,8 @@ def fetch_ashby_jobs(
                 url=job.get("jobUrl") or "",
                 posted_date=_parse_date(job.get("publishedAt")),
                 description=job.get("descriptionPlain") or "",
+                ats_board_token=board_name,
+                ats_job_id=job.get("id"),
             )
         )
     return postings

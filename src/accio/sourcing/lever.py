@@ -36,6 +36,8 @@ def fetch_lever_jobs(
                 posted_date=_parse_epoch_ms(job.get("createdAt")),
                 description=job.get("descriptionPlain") or "",
                 additional_text=job.get("additionalPlain") or "",
+                ats_board_token=company_slug,
+                ats_job_id=job.get("id"),
             )
         )
     return postings
@@ -49,8 +51,14 @@ def fetch_lever_application_questions(
     apply_url = url if url.endswith("/apply") else f"{url}/apply"
     content = fetch_html(apply_url)
 
+    card_matches = list(_LEVER_CARD_JSON_PATTERN.finditer(content))
+    # Every real Lever apply page embeds at least one card, so zero matches
+    # means the page markup changed -- not a genuine "zero questions".
+    if not card_matches:
+        raise ValueError(f"No embedded application-form cards found on Lever page {apply_url}")
+
     questions = []
-    for match in _LEVER_CARD_JSON_PATTERN.finditer(content):
+    for match in card_matches:
         try:
             card = json.loads(html_lib.unescape(match.group(1)))
         except json.JSONDecodeError:

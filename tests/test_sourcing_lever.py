@@ -1,4 +1,6 @@
 # tests/test_sourcing_lever.py
+import pytest
+
 from accio.sourcing.lever import fetch_lever_application_questions, fetch_lever_jobs
 
 def test_fetch_lever_jobs_maps_fields():
@@ -77,12 +79,18 @@ def test_fetch_lever_jobs_handles_missing_description_fields():
     assert postings[0].additional_text == ""
 
 
+# Smallest apply page the parser accepts: one embedded card, no textareas.
+_MINIMAL_APPLY_PAGE = (
+    '<input type="hidden" value="{&quot;fields&quot;:[]}" name="cards[a][baseTemplate]">'
+)
+
+
 def test_fetch_lever_application_questions_appends_apply_to_hosted_url():
     captured_urls = []
 
     def fake_fetch_html(url):
         captured_urls.append(url)
-        return ""
+        return _MINIMAL_APPLY_PAGE
 
     fetch_lever_application_questions(
         "https://jobs.lever.co/palantir/6ed76ce8-4156-4b60-b120-403538bd66cd",
@@ -99,7 +107,7 @@ def test_fetch_lever_application_questions_does_not_double_append_apply():
 
     def fake_fetch_html(url):
         captured_urls.append(url)
-        return ""
+        return _MINIMAL_APPLY_PAGE
 
     fetch_lever_application_questions(
         "https://jobs.lever.co/palantir/6ed76ce8-4156-4b60-b120-403538bd66cd/apply",
@@ -143,9 +151,45 @@ def test_fetch_lever_application_questions_collects_fields_from_multiple_embedde
     assert [q.label for q in questions] == ["First question", "Second question"]
 
 
-def test_fetch_lever_application_questions_handles_no_embedded_json():
+def test_fetch_lever_application_questions_raises_on_no_embedded_cards():
+    # Every real Lever apply page embeds at least one card; zero matches
+    # means the page markup changed, not "no questions".
+    with pytest.raises(ValueError):
+        fetch_lever_application_questions(
+            "https://jobs.lever.co/co/1", fetch_html=lambda url: "<html>no form here</html>"
+        )
+
+
+def test_fetch_lever_application_questions_returns_empty_when_cards_have_no_textareas():
+    card = '{&quot;fields&quot;:[{&quot;type&quot;:&quot;text&quot;,&quot;text&quot;:&quot;Current location&quot;}]}'
+    fake_html = f'<input type="hidden" value="{card}" name="cards[a][baseTemplate]">'
+
     questions = fetch_lever_application_questions(
-        "https://jobs.lever.co/co/1", fetch_html=lambda url: "<html>no form here</html>"
+        "https://jobs.lever.co/co/1", fetch_html=lambda url: fake_html
     )
 
     assert questions == []
+
+
+def test_fetch_lever_jobs_captures_ats_ids():
+    fake_response = [
+        {
+            "id": "6ed76ce8-4156-4b60-b120-403538bd66cd",
+            "text": "Role",
+            "hostedUrl": "https://jobs.lever.co/palantir/6ed76ce8-4156-4b60-b120-403538bd66cd",
+        }
+    ]
+
+    postings = fetch_lever_jobs("Palantir", "palantir", fetch_json=lambda url: fake_response)
+
+    assert postings[0].ats_board_token == "palantir"
+    assert postings[0].ats_job_id == "6ed76ce8-4156-4b60-b120-403538bd66cd"
+
+
+def test_fetch_lever_jobs_leaves_ats_job_id_none_when_id_absent():
+    fake_response = [{"text": "Role", "hostedUrl": "https://jobs.lever.co/co/2"}]
+
+    postings = fetch_lever_jobs("Co", "co", fetch_json=lambda url: fake_response)
+
+    assert postings[0].ats_board_token == "co"
+    assert postings[0].ats_job_id is None

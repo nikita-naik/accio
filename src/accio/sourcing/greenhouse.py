@@ -37,6 +37,8 @@ def fetch_greenhouse_jobs(
                 url=job["absolute_url"],
                 posted_date=_parse_date(job.get("updated_at")),
                 description=_strip_html(job.get("content")),
+                ats_board_token=board_token,
+                ats_job_id=str(job["id"]) if job.get("id") is not None else None,
             )
         )
     return postings
@@ -50,8 +52,16 @@ def fetch_greenhouse_application_questions(
     fetch_json = fetch_json or _default_fetch_json
     data = fetch_json(GREENHOUSE_JOB_URL.format(board_token=board_token, job_id=job_id))
 
+    # A real ?questions=true response always has this key (even if the list
+    # is empty), so its absence means the response shape is unexpected --
+    # not a genuine "zero questions".
+    if "questions" not in data:
+        raise ValueError(
+            f"Greenhouse job response for {board_token}/{job_id} has no 'questions' key"
+        )
+
     questions = []
-    for question in data.get("questions", []):
+    for question in data["questions"] or []:
         fields = question.get("fields") or []
         if fields and fields[0].get("type") == "textarea":
             questions.append(

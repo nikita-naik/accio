@@ -1,3 +1,5 @@
+import pytest
+
 from accio.sourcing.greenhouse import fetch_greenhouse_application_questions, fetch_greenhouse_jobs
 
 def test_fetch_greenhouse_jobs_maps_fields():
@@ -148,9 +150,53 @@ def test_fetch_greenhouse_application_questions_filters_to_textarea_fields_only(
     assert [q.label for q in questions] == ["Why Anthropic?", "Additional Information"]
 
 
-def test_fetch_greenhouse_application_questions_handles_missing_questions_key():
+def test_fetch_greenhouse_application_questions_raises_on_missing_questions_key():
+    # A real ?questions=true response always carries the key (even if
+    # empty); its absence means the response shape is unexpected.
+    with pytest.raises(ValueError):
+        fetch_greenhouse_application_questions("co", "1", fetch_json=lambda url: {})
+
+
+def test_fetch_greenhouse_application_questions_returns_empty_for_empty_questions_array():
     questions = fetch_greenhouse_application_questions(
-        "co", "1", fetch_json=lambda url: {}
+        "co", "1", fetch_json=lambda url: {"questions": []}
     )
 
     assert questions == []
+
+
+def test_fetch_greenhouse_jobs_captures_ats_ids_for_custom_domain_url():
+    fake_response = {
+        "jobs": [
+            {
+                "id": 8172510,
+                "title": "Solutions Architect",
+                "absolute_url": "https://stripe.com/jobs/search?gh_jid=8172510",
+                "location": {"name": "London"},
+                "departments": [],
+                "updated_at": None,
+            }
+        ]
+    }
+
+    postings = fetch_greenhouse_jobs("Stripe", "stripe", fetch_json=lambda url: fake_response)
+
+    assert postings[0].ats_board_token == "stripe"
+    assert postings[0].ats_job_id == "8172510"
+
+
+def test_fetch_greenhouse_jobs_leaves_ats_job_id_none_when_id_absent():
+    fake_response = {
+        "jobs": [
+            {
+                "title": "Role", "absolute_url": "https://x",
+                "location": {"name": "Remote"}, "departments": [],
+                "updated_at": None,
+            }
+        ]
+    }
+
+    postings = fetch_greenhouse_jobs("Co", "co", fetch_json=lambda url: fake_response)
+
+    assert postings[0].ats_board_token == "co"
+    assert postings[0].ats_job_id is None
