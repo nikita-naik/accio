@@ -20,6 +20,7 @@ from accio.messaging_state import (
     save_state,
 )
 from accio.models import JobPosting
+from accio.pdf_render import find_gaps
 from accio.pipeline import _load_dotenv, run_pipeline
 from accio.scoring import ScoredPosting
 from accio.tailoring import (
@@ -329,30 +330,90 @@ def _default_classification_api_call(system: str, prompt: str) -> object:
     )
 
 
-def _format_materials(materials: TailoredMaterials) -> str:
-    sections = [
-        "--- Resume ---",
-        materials.resume_text,
-        "--- Cover Letter ---",
-        materials.cover_letter_text,
+_GAP_LINE_LIMIT = 120
+_DECISION_REPLY_LINE = "Reply: approve / reject / or tell me what to change"
+_OFFER_REPLY_LINE = "Reply: submit today / hold in backlog / or tell me what to change"
+_REVISION_REPLY_LINE = "Reply: approve / reject / or tell me what else to change"
+_EDIT_TARGET_NAMES = {"resume": "resume", "cover_letter": "cover letter", "answers": "answers"}
+
+
+def _posting_block(first_line_label: str, posting: JobPosting) -> str:
+    return f"{first_line_label}: {posting.title}\n{posting.company} · {posting.location}\n{posting.url}"
+
+
+def _why_block(scored: ScoredPosting) -> str | None:
+    if not scored.reasons:
+        return None
+    reason = scored.reasons[-1]
+    tier = scored.relevance_tier
+    if tier is None:
+        return f"Why: {reason}"
+    prefix = f"relevance ({tier}): "
+    if reason.startswith(prefix):
+        reason = reason[len(prefix):]
+    return f"Why: {tier}. {reason}"
+
+
+def _gap_count(count: int) -> str:
+    return "1 gap" if count == 1 else f"{count} gaps"
+
+
+def _gap_block(materials: TailoredMaterials) -> str | None:
+    sides = [
+        ("resume", find_gaps(materials.resume_text)),
+        ("cover letter", find_gaps(materials.cover_letter_text)),
     ]
-    if materials.question_answers:
-        sections.append("--- Application Question Answers ---")
-        for label, answer in materials.question_answers:
-            sections.append(f"{label}\n{answer}")
-    return "\n\n".join(sections)
+    counts = [f"{_gap_count(len(gaps))} in the {name}" for name, gaps in sides if gaps]
+    if not counts:
+        return None
+    lines = [f"Needs your attention: {', '.join(counts)}"]
+    for name, gaps in sides:
+        for gap in gaps:
+            if len(gap) > _GAP_LINE_LIMIT:
+                gap = gap[: _GAP_LINE_LIMIT - 1] + "…"
+            lines.append(f"- {name}: {gap}")
+    return "\n".join(lines)
+
+
+def _answers_block(materials: TailoredMaterials) -> str | None:
+    if not materials.question_answers:
+        return None
+    lines = ["Your answers to the application questions:"]
+    for label, answer in materials.question_answers:
+        lines.append(f"{label}\n{answer}")
+    return "\n".join(lines)
+
+
+def _join_blocks(*blocks: str | None) -> str:
+    return "\n\n".join(block for block in blocks if block)
 
 
 def format_decision_message(scored: ScoredPosting, materials: TailoredMaterials) -> str:
-    posting = scored.posting
-    why_picked = scored.reasons[-1] if scored.reasons else ""
-    header = (
-        f"{posting.title} at {posting.company} ({posting.location})\n"
-        f"{posting.url}\n"
-        f"Why this one: {why_picked}\n\n"
-        f"Reply approve, reject, or tell me what to change."
+    return _join_blocks(
+        _posting_block("Today's pick", scored.posting), _why_block(scored),
+        _gap_block(materials), _answers_block(materials), _DECISION_REPLY_LINE,
     )
-    return f"{header}\n\n{_format_materials(materials)}"
+
+
+def format_backlog_offer_message(scored: ScoredPosting, materials: TailoredMaterials) -> str:
+    return _join_blocks(
+        _posting_block("Also cleared the bar today", scored.posting), _why_block(scored),
+        _gap_block(materials), _answers_block(materials), _OFFER_REPLY_LINE,
+    )
+
+
+def format_backlog_offer_message_from_entry(entry: BacklogEntry) -> str:
+    return _join_blocks(
+        _posting_block("From your backlog", entry.posting),
+        _gap_block(entry.materials), _answers_block(entry.materials), _OFFER_REPLY_LINE,
+    )
+
+
+def format_revision_message(posting: JobPosting, materials: TailoredMaterials, edit_target: str) -> str:
+    return _join_blocks(
+        f"Updated {_EDIT_TARGET_NAMES[edit_target]} for {posting.title} at {posting.company}",
+        _gap_block(materials), _answers_block(materials), _REVISION_REPLY_LINE,
+    )
 
 
 def format_backlog_footer(backlog: list[BacklogEntry]) -> str:
@@ -391,26 +452,6 @@ def format_processing_failed_message() -> str:
         "anything I already confirmed still stands. I won't re-read that reply; if "
         "you're still waiting on something, reply again."
     )
-
-
-def format_backlog_offer_message(scored: ScoredPosting, materials: TailoredMaterials) -> str:
-    posting = scored.posting
-    header = (
-        f"Also cleared the bar today: {posting.title} at {posting.company} ({posting.location})\n"
-        f"{posting.url}\n\n"
-        f"Submit this one too today, or hold it in your backlog?"
-    )
-    return f"{header}\n\n{_format_materials(materials)}"
-
-
-def format_backlog_offer_message_from_entry(entry: BacklogEntry) -> str:
-    posting = entry.posting
-    header = (
-        f"Following up on your backlog: {posting.title} at {posting.company} ({posting.location})\n"
-        f"{posting.url}\n\n"
-        f"Submit this one, or hold it in your backlog a bit longer?"
-    )
-    return f"{header}\n\n{_format_materials(entry.materials)}"
 
 
 def run_send_step(
@@ -596,11 +637,11 @@ def run_check_replies_step(
                 if classification["edit_target"] == "resume":
                     revised = revise_resume(posting, resume_archive, materials.resume_text, feedback, api_call=revise_resume_api_call)
                     materials = TailoredMaterials(resume_text=revised, cover_letter_text=materials.cover_letter_text, question_answers=materials.question_answers)
-                    send_imessage(_format_materials(materials), recipient, send_call)
+                    send_imessage(format_revision_message(posting, materials, classification["edit_target"]), recipient, send_call)
                 elif classification["edit_target"] == "cover_letter":
                     revised = revise_cover_letter(posting, resume_archive, answers_archive, materials.resume_text, materials.cover_letter_text, feedback, api_call=revise_cover_letter_api_call)
                     materials = TailoredMaterials(resume_text=materials.resume_text, cover_letter_text=revised, question_answers=materials.question_answers)
-                    send_imessage(_format_materials(materials), recipient, send_call)
+                    send_imessage(format_revision_message(posting, materials, classification["edit_target"]), recipient, send_call)
                 else:
                     from accio.applications import fetch_application_questions
                     questions = fetch_application_questions(posting)
@@ -615,7 +656,7 @@ def run_check_replies_step(
                             materials.question_answers, feedback, api_call=revise_answers_api_call,
                         )
                         materials = TailoredMaterials(resume_text=materials.resume_text, cover_letter_text=materials.cover_letter_text, question_answers=revised)
-                        send_imessage(_format_materials(materials), recipient, send_call)
+                        send_imessage(format_revision_message(posting, materials, classification["edit_target"]), recipient, send_call)
                 state = replace(state, pending=replace(pending, materials=materials))
 
             else:

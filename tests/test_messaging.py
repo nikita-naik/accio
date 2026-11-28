@@ -20,6 +20,7 @@ from accio.messaging import (
     format_clarification_message,
     format_decision_message,
     format_pool_exhausted_message,
+    format_revision_message,
     parse_classification,
     send_imessage,
 )
@@ -482,22 +483,6 @@ def test_classify_reply_raises_on_api_call_failure():
         classify_reply("yes", "Pending: Role at Co", api_call=failing_api_call)
 
 
-def test_format_decision_message_includes_company_title_link_and_materials():
-    scored = ScoredPosting(
-        posting=_posting(), score=16.0,
-        reasons=["relevance (strong fit): Great match."], relevance_tier="strong fit",
-    )
-    materials = _materials()
-
-    message = format_decision_message(scored, materials)
-
-    assert "Anthropic" in message
-    assert "Solutions Architect" in message
-    assert "https://example.com/1" in message
-    assert "Great match." in message
-    assert "resume" in message
-    assert "letter" in message
-    assert "Why us?" in message
 
 
 def test_format_backlog_footer_returns_empty_string_for_empty_backlog():
@@ -531,23 +516,8 @@ def test_format_approval_confirmation_names_the_posting():
     assert "Solutions Architect" in message
 
 
-def test_format_backlog_offer_message_names_the_posting_and_includes_materials():
-    scored = ScoredPosting(posting=_posting("Backup Role"), score=14.0, reasons=[], relevance_tier="strong fit")
-    materials = _materials()
-
-    message = format_backlog_offer_message(scored, materials)
-
-    assert "Backup Role" in message
-    assert "resume" in message
 
 
-def test_format_backlog_offer_message_from_entry_names_the_posting_and_includes_materials():
-    entry = BacklogEntry(posting=_posting("Palantir Role"), materials=_materials(), added_at="2026-11-28T09:00:00")
-
-    message = format_backlog_offer_message_from_entry(entry)
-
-    assert "Palantir Role" in message
-    assert "resume" in message
 
 
 def test_run_send_step_sends_and_persists_pending_decision(tmp_path, monkeypatch):
@@ -816,7 +786,7 @@ def test_run_check_replies_step_edits_cover_letter_and_keeps_pending(tmp_path, m
         now="2026-11-29T10:00:00",
     )
 
-    assert any("REVISED LETTER" in s for s in sends)
+    assert any(s.startswith("Updated cover letter for ") for s in sends)
     state = load_state(state_path)
     assert state.pending.materials.cover_letter_text == "REVISED LETTER"
     assert state.pending.posting.title == "Top Pick"  # still the same posting pending
@@ -1779,3 +1749,87 @@ def test_conftest_blocks_real_send_file_call():
 
 def test_conftest_redirects_default_outbox_away_from_real_pictures():
     assert Path.home() / "Pictures" not in messaging.DEFAULT_OUTBOX_DIR.parents
+
+
+def _scored() -> ScoredPosting:
+    return ScoredPosting(
+        posting=_posting(), score=16.0,
+        reasons=["relevance (strong fit): Great match."], relevance_tier="strong fit",
+    )
+
+
+def test_format_decision_message_matches_the_agreed_layout():
+    scored = _scored()
+    materials = TailoredMaterials(
+        resume_text="A [GAP: no Spark experience] B [GAP: team size unknown]",
+        cover_letter_text="C [GAP: why this city]", question_answers=[],
+    )
+    posting = scored.posting
+    assert format_decision_message(scored, materials) == (
+        f"Today's pick: {posting.title}\n"
+        f"{posting.company} · {posting.location}\n"
+        f"{posting.url}\n\n"
+        "Why: strong fit. Great match.\n\n"
+        "Needs your attention: 2 gaps in the resume, 1 gap in the cover letter\n"
+        "- resume: no Spark experience\n"
+        "- resume: team size unknown\n"
+        "- cover letter: why this city\n\n"
+        "Reply: approve / reject / or tell me what to change"
+    )
+
+
+def test_format_decision_message_omits_gap_block_when_there_are_none():
+    message = format_decision_message(_scored(), TailoredMaterials("clean", "clean", []))
+    assert "Needs your attention" not in message
+
+
+def test_format_decision_message_counts_only_the_side_that_has_gaps():
+    message = format_decision_message(_scored(), TailoredMaterials("[GAP: a] [GAP: b] [GAP: c]", "clean", []))
+    assert "Needs your attention: 3 gaps in the resume\n" in message
+
+
+def test_format_decision_message_never_contains_resume_or_cover_letter_text():
+    materials = TailoredMaterials("UNIQUE-RESUME-BODY", "UNIQUE-LETTER-BODY", [])
+    message = format_decision_message(_scored(), materials)
+    assert "UNIQUE-RESUME-BODY" not in message and "UNIQUE-LETTER-BODY" not in message
+
+
+def test_format_decision_message_includes_answers_when_present():
+    materials = TailoredMaterials("r", "c", [("Why us?", "Because.")])
+    message = format_decision_message(_scored(), materials)
+    assert "Your answers to the application questions:\nWhy us?\nBecause." in message
+
+
+def test_format_decision_message_omits_why_block_without_reasons():
+    scored = ScoredPosting(posting=_posting(), score=1.0, reasons=[], relevance_tier=None)
+    assert "Why:" not in format_decision_message(scored, _materials())
+
+
+def test_format_decision_message_shows_reason_alone_without_a_tier():
+    scored = ScoredPosting(posting=_posting(), score=1.0, reasons=["list match: +5.0"], relevance_tier=None)
+    assert "Why: list match: +5.0\n" in format_decision_message(scored, _materials())
+
+
+def test_gap_line_is_capped_at_120_characters():
+    materials = TailoredMaterials(f"[GAP: {'x' * 300}]", "c", [])
+    line = next(l for l in format_decision_message(_scored(), materials).splitlines() if l.startswith("- resume:"))
+    assert len(line) == len("- resume: ") + 120 and line.endswith("…")
+
+
+def test_format_backlog_offer_message_offers_submit_or_hold():
+    message = format_backlog_offer_message(_scored(), _materials())
+    assert message.startswith("Also cleared the bar today: Solutions Architect\n")
+    assert message.endswith("Reply: submit today / hold in backlog / or tell me what to change")
+
+
+def test_format_backlog_offer_message_from_entry_has_no_why_block():
+    entry = BacklogEntry(posting=_posting("Role B"), materials=_materials(), added_at="2026-11-28T09:00:00+00:00")
+    message = format_backlog_offer_message_from_entry(entry)
+    assert message.startswith("From your backlog: Role B\n") and "Why:" not in message
+    assert message.endswith("Reply: submit today / hold in backlog / or tell me what to change")
+
+
+def test_format_revision_message_names_what_changed():
+    message = format_revision_message(_posting(), _materials(), "cover_letter")
+    assert message.startswith("Updated cover letter for Solutions Architect at Anthropic\n")
+    assert message.endswith("Reply: approve / reject / or tell me what else to change")
