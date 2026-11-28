@@ -14,3 +14,5 @@ class JobPosting:
     url: str
     posted_date: date | None
     compensation_text: str | None = None
+    description: str | None = None
+    additional_text: str | None = None
