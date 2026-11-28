@@ -305,3 +305,15 @@ def test_reasons_includes_compensation_factor():
     assert len(scored.reasons) == 6
     # Should have compensation reason (last one)
     assert "compensation" in scored.reasons[5].lower()
+
+
+def test_scored_posting_relevance_tier_defaults_to_none():
+    targets = _targets()
+    posting = JobPosting(
+        source="greenhouse", company="Anthropic", title="Solutions Architect",
+        department="Solutions", location="London",
+        url="https://example.com/1", posted_date=date(2026, 11, 26),
+    )
+    scored = score_posting(posting, targets, date(2026, 11, 27))
+
+    assert scored.relevance_tier is None

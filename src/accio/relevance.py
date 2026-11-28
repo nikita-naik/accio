@@ -82,6 +82,7 @@ def apply_relevance_judgments(
             posting=scored.posting,
             score=scored.score,
             reasons=[*scored.reasons, reason],
+            relevance_tier=judgment["tier"],
         )
         annotated.append((TIER_ORDER[judgment["tier"]], -scored.score, updated))
 

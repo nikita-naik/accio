@@ -54,6 +54,7 @@ class ScoredPosting:
     posting: JobPosting
     score: float
     reasons: list[str]
+    relevance_tier: str | None = None
 
 
 def score_posting(
