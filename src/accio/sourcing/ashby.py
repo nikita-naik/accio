@@ -24,10 +24,10 @@ def fetch_ashby_jobs(
             JobPosting(
                 source="ashby",
                 company=company,
-                title=job.get("title", ""),
-                department=job.get("department", ""),
-                location=job.get("location", ""),
-                url=job.get("jobUrl", ""),
+                title=job.get("title") or "",
+                department=job.get("department") or "",
+                location=job.get("location") or "",
+                url=job.get("jobUrl") or "",
                 posted_date=_parse_date(job.get("publishedAt")),
             )
         )

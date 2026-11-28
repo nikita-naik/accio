@@ -62,3 +62,24 @@ def test_fetch_ashby_jobs_requests_correct_url():
     fetch_ashby_jobs("Co", "co-board", fetch_json=fake_fetch)
 
     assert captured_urls == ["https://api.ashbyhq.com/posting-api/job-board/co-board"]
+
+
+def test_fetch_ashby_jobs_handles_explicit_null_fields():
+    fake_response = {
+        "jobs": [
+            {
+                "title": "Role",
+                "department": None,
+                "location": None,
+                "jobUrl": "https://x",
+                "publishedAt": None,
+            }
+        ],
+        "apiVersion": "1",
+    }
+
+    postings = fetch_ashby_jobs("Co", "co", fetch_json=lambda url: fake_response)
+
+    assert postings[0].department == ""
+    assert postings[0].location == ""
+    assert postings[0].posted_date is None
