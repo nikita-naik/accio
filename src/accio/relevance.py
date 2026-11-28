@@ -75,7 +75,15 @@ def apply_relevance_judgments(
     for index, scored in enumerate(shortlist):
         judgment = judgment_by_index.get(index)
         if judgment is None or judgment.get("tier") not in TIER_ORDER or "reason" not in judgment:
-            annotated.append((TIER_ORDER["not a fit"], -scored.score, scored))
+            # Rebuild rather than reuse `scored`: an input carrying a stale
+            # relevance_tier must come out as None ("no judgment reached").
+            unjudged = ScoredPosting(
+                posting=scored.posting,
+                score=scored.score,
+                reasons=scored.reasons,
+                relevance_tier=None,
+            )
+            annotated.append((TIER_ORDER["not a fit"], -scored.score, unjudged))
             continue
         reason = f"relevance ({judgment['tier']}): {judgment['reason']}"
         updated = ScoredPosting(

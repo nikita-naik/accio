@@ -181,6 +181,27 @@ def test_apply_relevance_judgments_leaves_tier_none_for_missing_judgment():
     assert unjudged.relevance_tier is None
 
 
+def test_apply_relevance_judgments_resets_stale_tier_on_unjudged_posting():
+    """An unjudged posting that arrives already tagged with a stale tier must
+    come out with relevance_tier=None -- 'no judgment reached' is not the same
+    claim as any real tier, so the old value must not survive."""
+    stale = ScoredPosting(
+        posting=_posting("Unjudged Role"),
+        score=9.0,
+        reasons=["list match: +5.0"],
+        relevance_tier="not a fit",
+    )
+    shortlist = [_scored("Judged Role", score=5.0), stale]
+    judgments = [{"index": 0, "tier": "strong fit", "reason": "Matches well."}]
+
+    reordered = apply_relevance_judgments(shortlist, judgments)
+
+    unjudged = [s for s in reordered if s.posting.title == "Unjudged Role"][0]
+    assert unjudged.relevance_tier is None
+    assert unjudged.score == 9.0
+    assert unjudged.reasons == ["list match: +5.0"]
+
+
 def test_apply_relevance_judgments_handles_judgment_missing_reason_without_crashing():
     shortlist = [_scored("Missing Reason Role", score=5.0)]
     judgments = [{"index": 0, "tier": "strong fit"}]
