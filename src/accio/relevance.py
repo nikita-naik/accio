@@ -14,6 +14,7 @@ RELEVANCE_MODEL = "claude-sonnet-5-5"
 
 RELEVANCE_TOOL = {
     "name": "relevance_judgments",
+    "strict": True,
     "description": (
         "Relevance judgment for each shortlisted job posting, in the same "
         "order they were given in the prompt."
@@ -40,12 +41,17 @@ RELEVANCE_TOOL = {
                         },
                     },
                     "required": ["index", "tier", "reason"],
+                    "additionalProperties": False,
                 },
             },
         },
         "required": ["judgments"],
+        "additionalProperties": False,
     },
 }
+
+# Stop reasons meaning the model ended before producing a usable tool call.
+EARLY_STOP_REASONS = {"max_tokens", "refusal"}
 
 TIER_ORDER = {
     "strong fit": 0,
@@ -92,14 +98,27 @@ def build_relevance_prompt(shortlist: list[ScoredPosting]) -> str:
             f"({posting.department}, {posting.location})\n"
             f"Description: {truncate_description(posting.description)}\n"
         )
+    # tool_choice can't force the tool on this model, so ask for it explicitly.
+    sections.append(
+        "Call the relevance_judgments tool exactly once, with one judgment "
+        "for every posting above (by its index)."
+    )
     return "\n".join(sections)
 
 
 def parse_relevance_judgments(response: object) -> list[dict]:
+    stop_reason = getattr(response, "stop_reason", None)
+    if stop_reason in EARLY_STOP_REASONS:
+        raise ValueError(
+            f"Relevance API response ended early (stop_reason={stop_reason!r}); "
+            "no usable tool call"
+        )
     for block in response.content:
         if getattr(block, "type", None) == "tool_use":
             return block.input["judgments"]
-    raise ValueError("No tool_use block found in relevance API response")
+    raise ValueError(
+        f"No tool_use block found in relevance API response (stop_reason={stop_reason!r})"
+    )
 
 
 def call_relevance_api(
@@ -119,11 +138,15 @@ def _default_api_call(profile: str, prompt: str) -> object:
     client = anthropic.Anthropic()
     return client.messages.create(
         model=RELEVANCE_MODEL,
-        max_tokens=4096,
+        # Adaptive thinking is on by default for this model and counts
+        # against max_tokens, so leave generous headroom for the tool call.
+        max_tokens=16000,
         system=profile,
         messages=[{"role": "user", "content": prompt}],
         tools=[RELEVANCE_TOOL],
-        tool_choice={"type": "tool", "name": "relevance_judgments"},
+        # Forced tool_choice ("tool"/"any") is rejected by this model with a
+        # 400, so use "auto" + a strict tool + an explicit prompt instruction.
+        tool_choice={"type": "auto"},
     )
 
 
@@ -132,13 +155,16 @@ def score_relevance(
     profile_path: Path,
     api_call: Callable[[str, str], object] | None = None,
 ) -> list[ScoredPosting]:
+    if not shortlist:
+        return shortlist
     try:
         profile = profile_path.read_text()
         judgments = call_relevance_api(shortlist, profile, api_call)
         return apply_relevance_judgments(shortlist, judgments)
-    except Exception:
+    except Exception as exc:
         logger.warning(
-            "Relevance scoring failed, falling back to keyword-ranked order",
+            "Relevance scoring failed (%s), falling back to keyword-ranked order",
+            exc,
             exc_info=True,
         )
         return shortlist

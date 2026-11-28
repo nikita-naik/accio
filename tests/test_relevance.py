@@ -1,4 +1,6 @@
 # tests/test_relevance.py
+import sys
+import types
 from datetime import date
 from pathlib import Path
 
@@ -7,6 +9,7 @@ import pytest
 from accio.models import JobPosting
 from accio.relevance import (
     MAX_DESCRIPTION_LENGTH,
+    RELEVANCE_TOOL,
     TIER_ORDER,
     apply_relevance_judgments,
     build_relevance_prompt,
@@ -15,6 +18,7 @@ from accio.relevance import (
     score_relevance,
     truncate_description,
 )
+from accio.relevance import _default_api_call as _original_default_api_call
 from accio.scoring import ScoredPosting
 
 
@@ -297,3 +301,85 @@ def test_score_relevance_falls_back_to_original_order_on_malformed_response(tmp_
     result = score_relevance(shortlist, profile_path, api_call=malformed_api_call)
 
     assert [scored.posting.title for scored in result] == ["First", "Second"]
+
+
+def test_relevance_tool_is_strict_with_closed_object_schemas():
+    assert RELEVANCE_TOOL["strict"] is True
+    schema = RELEVANCE_TOOL["input_schema"]
+    assert schema["additionalProperties"] is False
+    assert schema["properties"]["judgments"]["items"]["additionalProperties"] is False
+
+
+def test_build_relevance_prompt_instructs_model_to_call_the_tool():
+    prompt = build_relevance_prompt([_scored("Solutions Architect", score=10.0)])
+
+    assert "relevance_judgments" in prompt
+
+
+def test_default_api_call_uses_auto_tool_choice_and_strict_tool(monkeypatch):
+    """Forced tool_choice ("tool"/"any") 400s on this model. Uses a fake
+    `anthropic` module, so no network is touched."""
+    captured = {}
+
+    class _FakeMessages:
+        def create(self, **kwargs):
+            captured.update(kwargs)
+            return "response"
+
+    class _FakeClient:
+        messages = _FakeMessages()
+
+    fake_anthropic = types.ModuleType("anthropic")
+    fake_anthropic.Anthropic = lambda: _FakeClient()
+    monkeypatch.setitem(sys.modules, "anthropic", fake_anthropic)
+
+    assert _original_default_api_call("Profile.", "Prompt.") == "response"
+    assert captured["tool_choice"] == {"type": "auto"}
+    assert captured["tools"] == [RELEVANCE_TOOL]
+    assert captured["max_tokens"] == 16000
+    assert captured["system"] == "Profile."
+
+
+@pytest.mark.parametrize("stop_reason", ["max_tokens", "refusal"])
+def test_parse_relevance_judgments_reports_early_stop_reason(stop_reason):
+    response = _FakeResponse(content=[])
+    response.stop_reason = stop_reason
+
+    with pytest.raises(ValueError, match=stop_reason):
+        parse_relevance_judgments(response)
+
+
+def test_score_relevance_logs_stop_reason_on_fallback(tmp_path: Path, caplog):
+    profile_path = tmp_path / "relevance_profile.md"
+    profile_path.write_text("Test profile.")
+    shortlist = [_scored("First", score=10.0)]
+
+    def truncated_api_call(profile: str, prompt: str):
+        response = _FakeResponse(content=[])
+        response.stop_reason = "max_tokens"
+        return response
+
+    with caplog.at_level("WARNING"):
+        result = score_relevance(shortlist, profile_path, api_call=truncated_api_call)
+
+    assert result == shortlist
+    assert any("max_tokens" in record.getMessage() for record in caplog.records)
+
+
+def test_score_relevance_skips_api_call_for_empty_shortlist(tmp_path: Path):
+    profile_path = tmp_path / "relevance_profile.md"
+    profile_path.write_text("Test profile.")
+
+    def unexpected_api_call(profile: str, prompt: str):
+        raise AssertionError("API should not be called for an empty shortlist")
+
+    assert score_relevance([], profile_path, api_call=unexpected_api_call) == []
+
+
+def test_conftest_blocks_real_api_calls(tmp_path: Path):
+    """The autouse fixture in conftest.py must stop any test that forgets to
+    inject a fake api_call from reaching the real Anthropic API."""
+    import accio.relevance
+
+    with pytest.raises(RuntimeError, match="real Anthropic API call"):
+        accio.relevance._default_api_call("Profile.", "Prompt.")
