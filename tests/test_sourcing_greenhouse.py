@@ -81,6 +81,22 @@ def test_fetch_greenhouse_jobs_strips_html_content_to_plain_text():
 
     assert postings[0].description == "About the role You will advise customers."
 
+def test_fetch_greenhouse_jobs_decodes_html_entities_in_content():
+    fake_response = {
+        "jobs": [
+            {
+                "title": "Role", "absolute_url": "https://x",
+                "location": {"name": "Remote"}, "departments": [],
+                "updated_at": None,
+                "content": "<p>You&#39;ll advise customers &amp; partners.&nbsp;Ok</p>",
+            }
+        ]
+    }
+
+    postings = fetch_greenhouse_jobs("Co", "token", fetch_json=lambda url: fake_response)
+
+    assert postings[0].description == "You'll advise customers & partners. Ok"
+
 def test_fetch_greenhouse_jobs_handles_missing_content_field():
     fake_response = {
         "jobs": [

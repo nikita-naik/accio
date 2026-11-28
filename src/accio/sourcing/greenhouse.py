@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html as html_lib
 import re
 from datetime import date, datetime
 from typing import Callable
@@ -42,6 +43,7 @@ def _strip_html(html: str | None) -> str:
     if not html:
         return ""
     text = re.sub(r"<[^>]+>", " ", html)
+    text = html_lib.unescape(text)
     return re.sub(r"\s+", " ", text).strip()
 
 
