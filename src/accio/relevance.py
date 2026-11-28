@@ -25,7 +25,7 @@ def apply_relevance_judgments(
     annotated: list[tuple[int, float, ScoredPosting]] = []
     for index, scored in enumerate(shortlist):
         judgment = judgment_by_index.get(index)
-        if judgment is None:
+        if judgment is None or judgment.get("tier") not in TIER_ORDER or "reason" not in judgment:
             annotated.append((TIER_ORDER["not a fit"], -scored.score, scored))
             continue
         reason = f"relevance ({judgment['tier']}): {judgment['reason']}"

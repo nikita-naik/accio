@@ -126,3 +126,32 @@ def test_apply_relevance_judgments_handles_posting_with_no_description():
 
     assert reordered[0].posting.description is None
     assert len(reordered) == 1
+
+
+def test_apply_relevance_judgments_handles_unrecognized_tier_without_crashing():
+    shortlist = [
+        _scored("Bad Tier Role", score=9.0),
+        _scored("Good Tier Role", score=5.0),
+    ]
+    judgments = [
+        {"index": 0, "tier": "maybe", "reason": "Not a recognized tier."},
+        {"index": 1, "tier": "strong fit", "reason": "Matches well."},
+    ]
+
+    reordered = apply_relevance_judgments(shortlist, judgments)
+
+    assert [scored.posting.title for scored in reordered] == [
+        "Good Tier Role",
+        "Bad Tier Role",
+    ]
+    assert reordered[1].score == 9.0
+    assert reordered[1].reasons == ["list match: +5.0"]  # unchanged, no reason appended
+
+
+def test_apply_relevance_judgments_handles_judgment_missing_reason_without_crashing():
+    shortlist = [_scored("Missing Reason Role", score=5.0)]
+    judgments = [{"index": 0, "tier": "strong fit"}]
+
+    reordered = apply_relevance_judgments(shortlist, judgments)
+
+    assert reordered[0].reasons == ["list match: +5.0"]  # unchanged, no fabricated reason
