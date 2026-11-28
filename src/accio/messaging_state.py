@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from datetime import date
+from pathlib import Path
+
+from accio.models import JobPosting
+from accio.scoring import ScoredPosting
+from accio.tailoring import TailoredMaterials
+
+
+@dataclass(frozen=True)
+class PendingDecision:
+    posting: JobPosting
+    materials: TailoredMaterials
+    remaining_pool: list[ScoredPosting]
+    kind: str
+    sent_at: str
+
+
+@dataclass(frozen=True)
+class BacklogEntry:
+    posting: JobPosting
+    materials: TailoredMaterials
+    added_at: str
+
+
+@dataclass(frozen=True)
+class QueuedBacklogRequest:
+    posting_url: str
+    requested_at: str
+
+
+@dataclass(frozen=True)
+class MessagingState:
+    pending: PendingDecision | None
+    backlog: list[BacklogEntry]
+    queued_offers: list[ScoredPosting]
+    last_checked_at: str | None
+    queued_backlog_requests: list[QueuedBacklogRequest] = field(default_factory=list)
+
+
+def _posting_to_dict(posting: JobPosting) -> dict:
+    data = asdict(posting)
+    data["posted_date"] = posting.posted_date.isoformat() if posting.posted_date else None
+    return data
+
+
+def _posting_from_dict(data: dict) -> JobPosting:
+    data = dict(data)
+    data["posted_date"] = date.fromisoformat(data["posted_date"]) if data["posted_date"] else None
+    return JobPosting(**data)
+
+
+def _scored_to_dict(scored: ScoredPosting) -> dict:
+    return {
+        "posting": _posting_to_dict(scored.posting),
+        "score": scored.score,
+        "reasons": scored.reasons,
+        "relevance_tier": scored.relevance_tier,
+    }
+
+
+def _scored_from_dict(data: dict) -> ScoredPosting:
+    return ScoredPosting(
+        posting=_posting_from_dict(data["posting"]),
+        score=data["score"],
+        reasons=data["reasons"],
+        relevance_tier=data.get("relevance_tier"),
+    )
+
+
+def _materials_to_dict(materials: TailoredMaterials) -> dict:
+    return {
+        "resume_text": materials.resume_text,
+        "cover_letter_text": materials.cover_letter_text,
+        "question_answers": [list(pair) for pair in materials.question_answers],
+    }
+
+
+def _materials_from_dict(data: dict) -> TailoredMaterials:
+    return TailoredMaterials(
+        resume_text=data["resume_text"],
+        cover_letter_text=data["cover_letter_text"],
+        question_answers=[tuple(pair) for pair in data["question_answers"]],
+    )
+
+
+def _pending_to_dict(pending: PendingDecision) -> dict:
+    return {
+        "posting": _posting_to_dict(pending.posting),
+        "materials": _materials_to_dict(pending.materials),
+        "remaining_pool": [_scored_to_dict(s) for s in pending.remaining_pool],
+        "kind": pending.kind,
+        "sent_at": pending.sent_at,
+    }
+
+
+def _pending_from_dict(data: dict) -> PendingDecision:
+    return PendingDecision(
+        posting=_posting_from_dict(data["posting"]),
+        materials=_materials_from_dict(data["materials"]),
+        remaining_pool=[_scored_from_dict(s) for s in data["remaining_pool"]],
+        kind=data["kind"],
+        sent_at=data["sent_at"],
+    )
+
+
+def _backlog_entry_to_dict(entry: BacklogEntry) -> dict:
+    return {
+        "posting": _posting_to_dict(entry.posting),
+        "materials": _materials_to_dict(entry.materials),
+        "added_at": entry.added_at,
+    }
+
+
+def _backlog_entry_from_dict(data: dict) -> BacklogEntry:
+    return BacklogEntry(
+        posting=_posting_from_dict(data["posting"]),
+        materials=_materials_from_dict(data["materials"]),
+        added_at=data["added_at"],
+    )
+
+
+def _queued_backlog_request_to_dict(request: QueuedBacklogRequest) -> dict:
+    return {"posting_url": request.posting_url, "requested_at": request.requested_at}
+
+
+def _queued_backlog_request_from_dict(data: dict) -> QueuedBacklogRequest:
+    return QueuedBacklogRequest(posting_url=data["posting_url"], requested_at=data["requested_at"])
+
+
+def _state_to_dict(state: MessagingState) -> dict:
+    return {
+        "pending": _pending_to_dict(state.pending) if state.pending else None,
+        "backlog": [_backlog_entry_to_dict(e) for e in state.backlog],
+        "queued_offers": [_scored_to_dict(s) for s in state.queued_offers],
+        "last_checked_at": state.last_checked_at,
+        "queued_backlog_requests": [_queued_backlog_request_to_dict(r) for r in state.queued_backlog_requests],
+    }
+
+
+def _state_from_dict(data: dict) -> MessagingState:
+    return MessagingState(
+        pending=_pending_from_dict(data["pending"]) if data["pending"] else None,
+        backlog=[_backlog_entry_from_dict(e) for e in data["backlog"]],
+        queued_offers=[_scored_from_dict(s) for s in data["queued_offers"]],
+        last_checked_at=data["last_checked_at"],
+        queued_backlog_requests=[
+            _queued_backlog_request_from_dict(r) for r in data.get("queued_backlog_requests", [])
+        ],
+    )
+
+
+def load_state(path: Path) -> MessagingState:
+    if not path.exists():
+        return MessagingState(pending=None, backlog=[], queued_offers=[], last_checked_at=None)
+    return _state_from_dict(json.loads(path.read_text()))
+
+
+def save_state(state: MessagingState, path: Path) -> None:
+    path.write_text(json.dumps(_state_to_dict(state), indent=2))
