@@ -258,6 +258,55 @@ def test_classify_reply_returns_backlog_reference_with_index():
     assert result == {"category": "backlog_reference", "edit_target": "", "feedback": "", "backlog_index": 1}
 
 
+def test_parse_classification_raises_when_no_tool_use_block():
+    response = _FakeToolResponse(content=[], stop_reason="end_turn")
+
+    with pytest.raises(ValueError, match="No tool_use block"):
+        parse_classification(response)
+
+
+def test_classify_reply_normalizes_fields_irrelevant_to_category():
+    def fake_api_call(system, prompt):
+        return _FakeToolResponse(content=[
+            _FakeToolUseBlock({"category": "approve", "edit_target": "resume", "feedback": "some stray text", "backlog_index": 3})
+        ])
+
+    result = classify_reply("yes", "Pending: Role at Co", api_call=fake_api_call)
+
+    assert result == {"category": "approve", "edit_target": "", "feedback": "", "backlog_index": -1}
+
+
+def test_default_classification_api_call_uses_auto_tool_choice_and_strict_tool(monkeypatch):
+    """Forced tool_choice 400s on this model family. Uses a fake `anthropic`
+    module, so no network is touched."""
+    import sys
+    import types
+
+    captured = {}
+
+    class _FakeMessages:
+        def create(self, **kwargs):
+            captured.update(kwargs)
+            return "response"
+
+    class _FakeClient:
+        messages = _FakeMessages()
+
+    fake_anthropic = types.ModuleType("anthropic")
+    fake_anthropic.Anthropic = lambda: _FakeClient()
+    monkeypatch.setitem(sys.modules, "anthropic", fake_anthropic)
+
+    assert messaging._default_classification_api_call("System.", "Prompt.") == "response"
+    assert captured["tool_choice"] == {"type": "auto"}
+    assert captured["tools"] == [messaging.CLASSIFICATION_TOOL]
+    assert captured["system"] == "System."
+
+
+def test_classification_tool_is_strict_with_no_additional_properties():
+    assert messaging.CLASSIFICATION_TOOL["strict"] is True
+    assert messaging.CLASSIFICATION_TOOL["input_schema"]["additionalProperties"] is False
+
+
 def test_classify_reply_raises_on_api_call_failure():
     def failing_api_call(system, prompt):
         raise RuntimeError("simulated failure")

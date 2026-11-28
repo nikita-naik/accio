@@ -144,7 +144,14 @@ def classify_reply(
         "You classify replies to job-application approval messages. Never guess when unsure.",
         prompt,
     )
-    return parse_classification(response)
+    raw = parse_classification(response)
+    category = raw["category"]
+    return {
+        "category": category,
+        "edit_target": raw["edit_target"] if category == "edit" else "",
+        "feedback": raw["feedback"] if category == "edit" else "",
+        "backlog_index": raw["backlog_index"] if category == "backlog_reference" else -1,
+    }
 
 
 def _default_classification_api_call(system: str, prompt: str) -> object:
