@@ -39,6 +39,7 @@ from accio.messaging_state import (
     save_state,
 )
 from accio.models import JobPosting
+from accio.pdf_render import MaterialFiles, render_material_files
 from accio.scoring import ScoredPosting
 from accio.tailoring import TailoredMaterials
 
@@ -544,6 +545,7 @@ def test_run_send_step_sends_and_persists_pending_decision(tmp_path, monkeypatch
         tmp_path / "targets.yaml", tmp_path / "log.csv", tmp_path / "profile.md",
         tmp_path / "resume.md", tmp_path / "answers.md", state_path, "user@example.com",
         send_call=fake_send_call, now="2026-11-29T09:00:00",
+        send_file_call=lambda path, recipient: None,
     )
 
     assert len(captured_sends) == 1
@@ -578,6 +580,7 @@ def test_run_send_step_separates_strong_fit_postings_into_queued_offers(tmp_path
         tmp_path / "targets.yaml", tmp_path / "log.csv", tmp_path / "profile.md",
         tmp_path / "resume.md", tmp_path / "answers.md", state_path, "user@example.com",
         send_call=lambda text, recipient: None, now="2026-11-29T09:00:00",
+        send_file_call=lambda path, recipient: None,
     )
 
     state = load_state(state_path)
@@ -604,6 +607,7 @@ def test_run_send_step_preserves_backlog_requests_and_approved_history(tmp_path,
         tmp_path / "targets.yaml", tmp_path / "log.csv", tmp_path / "profile.md",
         tmp_path / "resume.md", tmp_path / "answers.md", state_path, "user@example.com",
         send_call=lambda text, recipient: None, now="2026-11-29T09:00:00",
+        send_file_call=lambda path, recipient: None,
     )
 
     assert load_state(state_path).approved == [approved]
@@ -624,6 +628,7 @@ def test_run_send_step_default_now_is_timezone_aware_utc(tmp_path, monkeypatch):
         tmp_path / "targets.yaml", tmp_path / "log.csv", tmp_path / "profile.md",
         tmp_path / "resume.md", tmp_path / "answers.md", state_path, "user@example.com",
         send_call=lambda text, recipient: None,
+        send_file_call=lambda path, recipient: None,
     )
     after = datetime.now(timezone.utc)
 
@@ -653,6 +658,7 @@ def test_run_send_step_does_not_resend_when_a_decision_is_already_pending(tmp_pa
             tmp_path / "targets.yaml", tmp_path / "log.csv", tmp_path / "profile.md",
             tmp_path / "resume.md", tmp_path / "answers.md", state_path, "user@example.com",
             send_call=lambda text, recipient: (_ for _ in ()).throw(AssertionError("should not send")),
+            send_file_call=lambda path, recipient: None,
         )
 
     assert called["run_pipeline"] is False
@@ -671,6 +677,7 @@ def test_run_check_replies_step_exits_cleanly_when_no_new_messages(tmp_path, mon
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [],
         send_call=lambda text, recipient: (_ for _ in ()).throw(AssertionError("should not send")),
+        send_file_call=lambda path, recipient: None,
     )
 
     state = load_state(state_path)
@@ -684,6 +691,7 @@ def test_run_check_replies_step_exits_cleanly_when_nothing_pending(tmp_path):
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("yes", None, 819233100000000000)],
         send_call=lambda text, recipient: (_ for _ in ()).throw(AssertionError("should not send")),
+        send_file_call=lambda path, recipient: None,
     )
 
     assert load_state(state_path).pending is None
@@ -706,6 +714,7 @@ def test_run_check_replies_step_approves_and_promotes_queued_offer(tmp_path, mon
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("yes", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00",
     )
 
@@ -734,6 +743,7 @@ def test_run_check_replies_step_rejects_and_pulls_next_candidate(tmp_path, monke
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("no", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00",
     )
 
@@ -758,6 +768,7 @@ def test_run_check_replies_step_rejects_last_candidate_and_clears_pending(tmp_pa
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("no", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00",
     )
 
@@ -783,6 +794,7 @@ def test_run_check_replies_step_edits_cover_letter_and_keeps_pending(tmp_path, m
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("shorter please", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00",
     )
 
@@ -807,6 +819,7 @@ def test_run_check_replies_step_sends_clarification_for_ambiguous_reply(tmp_path
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("maybe?", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00",
     )
 
@@ -834,6 +847,7 @@ def test_run_check_replies_step_treats_unrecognized_edit_target_as_ambiguous(tmp
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("make it better", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00",
     )
 
@@ -860,6 +874,7 @@ def test_run_check_replies_step_queues_backlog_reference_while_pending(tmp_path,
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("go ahead and submit the Palantir one", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00",
     )
 
@@ -892,6 +907,7 @@ def test_run_check_replies_step_promotes_queued_backlog_request_once_pending_cle
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("yes", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00",
     )
 
@@ -929,6 +945,7 @@ def test_run_check_replies_step_prioritizes_queued_backlog_request_over_queued_o
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("yes", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00",
     )
 
@@ -952,6 +969,7 @@ def test_run_check_replies_step_actions_backlog_reference_immediately_when_nothi
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("submit the Palantir one", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00",
     )
 
@@ -977,6 +995,7 @@ def test_run_check_replies_step_treats_out_of_range_backlog_index_as_unrecognize
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("something unclear", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00",
     )
 
@@ -1000,6 +1019,7 @@ def test_run_check_replies_step_stays_quiet_on_unrecognized_reply_when_nothing_p
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("something unrelated", None, 819319500000000000)],
         send_call=lambda text, recipient: (_ for _ in ()).throw(AssertionError("should not send anything")),
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00",
     )
 
@@ -1046,6 +1066,7 @@ def test_run_check_replies_step_passes_backlog_context_to_classifier(tmp_path, m
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("older", None, 819319400000000000), ("latest", None, 819319500000000000)],
         send_call=lambda text, recipient: None,
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00",
     )
 
@@ -1071,6 +1092,7 @@ def test_run_check_replies_step_acts_on_the_indexed_backlog_entry_only(tmp_path,
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("submit the second one", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00",
     )
 
@@ -1106,6 +1128,7 @@ def test_run_check_replies_step_skips_stale_queued_request_and_promotes_next_val
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("yes", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00",
     )
 
@@ -1140,6 +1163,7 @@ def test_run_check_replies_step_answers_edit_keeps_answers_when_questions_cannot
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("make the answers punchier", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00",
     )
 
@@ -1176,6 +1200,7 @@ def test_run_check_replies_step_all_stale_queued_requests_fall_through_to_queued
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("yes", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00",
     )
 
@@ -1207,6 +1232,7 @@ def test_run_check_replies_step_promotes_queued_backlog_request_after_reject_exh
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("no", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00",
     )
 
@@ -1267,7 +1293,7 @@ def test_main_dispatches_send_action_with_recipient_and_default_paths(monkeypatc
     assert check_calls == []
     assert len(send_calls) == 1
     args, kwargs = send_calls[0]
-    assert kwargs == {}
+    assert kwargs == {"outbox_dir": None}
     assert args == (
         Path("data/targets.yaml"),
         Path("data/applications_log.csv"),
@@ -1294,7 +1320,7 @@ def test_main_dispatches_check_replies_action_with_recipient_and_default_paths(m
     assert send_calls == []
     assert len(check_calls) == 1
     args, kwargs = check_calls[0]
-    assert kwargs == {}
+    assert kwargs == {"outbox_dir": None}
     assert args == (
         Path("data/messaging_state.json"),
         Path("data/repository-resume.md"),
@@ -1368,6 +1394,7 @@ def test_run_check_replies_step_real_clock_polls_never_reprocess_the_same_messag
             state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
             query_call=lambda db_path, recipient: [("hmm, not sure", None, message_ns)],
             send_call=lambda text, recipient: sends.append(text),
+            send_file_call=lambda path, recipient: None,
         )
 
     assert classified == ["hmm, not sure"]
@@ -1384,6 +1411,7 @@ def test_run_check_replies_step_real_clock_polls_never_reprocess_the_same_messag
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("hmm, not sure", None, message_ns), ("ok, approve", None, fresh_ns)],
         send_call=lambda text, recipient: sends.append(text),
+        send_file_call=lambda path, recipient: None,
     )
     assert classified == ["hmm, not sure", "ok, approve"]
 
@@ -1408,6 +1436,7 @@ def test_run_check_replies_step_since_is_never_older_than_current_pending_sent_a
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("thanks", None, old_thanks_ns)],
         send_call=lambda text, recipient: (_ for _ in ()).throw(AssertionError("should not send")),
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:30:00+00:00",
     )
 
@@ -1429,6 +1458,7 @@ def test_run_check_replies_step_watermark_covers_a_message_newer_than_now(tmp_pa
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("?", None, _mac_ns(message_dt))],
         send_call=lambda text, recipient: None,
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00+00:00",
     )
 
@@ -1448,6 +1478,7 @@ def test_run_check_replies_step_passes_recipient_to_query_call(tmp_path, monkeyp
     messaging_module.run_check_replies_step(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=fake_query_call, send_call=lambda text, recipient: None,
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00+00:00",
     )
 
@@ -1474,6 +1505,7 @@ def test_run_check_replies_step_skips_empty_text_row_and_classifies_the_real_rep
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("real reply", None, real_ns), (None, None, real_ns + 60_000_000_000)],
         send_call=lambda text, recipient: None,
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00+00:00",
     )
 
@@ -1529,6 +1561,7 @@ def test_run_check_replies_step_hold_on_backlog_offer_adds_to_backlog_and_promot
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("hold it", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00+00:00",
     )
 
@@ -1552,6 +1585,7 @@ def test_run_check_replies_step_hold_with_nothing_else_queued_leaves_nothing_pen
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("hold", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00+00:00",
     )
 
@@ -1574,6 +1608,7 @@ def test_run_check_replies_step_hold_on_top_pick_falls_through_to_clarification(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("hold", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00+00:00",
     )
 
@@ -1597,6 +1632,7 @@ def test_run_check_replies_step_approve_records_an_approved_decision(tmp_path, m
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("yes", None, 819319500000000000)],
         send_call=lambda text, recipient: None,
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:00:00+00:00",
     )
 
@@ -1632,6 +1668,7 @@ def test_run_check_replies_step_promotion_failure_still_saves_watermark_and_noti
             state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
             query_call=lambda db_path, recipient: [("yes", None, 819319500000000000)],
             send_call=lambda text, recipient: sends.append(text),
+            send_file_call=lambda path, recipient: None,
             now="2026-11-29T10:00:00+00:00",
         )
 
@@ -1652,6 +1689,7 @@ def test_run_check_replies_step_promotion_failure_still_saves_watermark_and_noti
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=lambda db_path, recipient: [("yes", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
+        send_file_call=lambda path, recipient: None,
         now="2026-11-29T10:05:00+00:00",
     )
     assert len(sends) == 2
@@ -1671,6 +1709,7 @@ def test_run_check_replies_step_reject_cascade_failure_keeps_pending_and_advance
             state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
             query_call=lambda db_path, recipient: [("no", None, 819319500000000000)],
             send_call=lambda text, recipient: sends.append(text),
+            send_file_call=lambda path, recipient: None,
             now="2026-11-29T10:00:00+00:00",
         )
 
@@ -1697,6 +1736,7 @@ def test_run_check_replies_step_approval_is_recorded_even_if_confirmation_send_f
             state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
             query_call=lambda db_path, recipient: [("yes", None, 819319500000000000)],
             send_call=failing_send,
+            send_file_call=lambda path, recipient: None,
             now="2026-11-29T10:00:00+00:00",
         )
 
@@ -1833,3 +1873,226 @@ def test_format_revision_message_names_what_changed():
     message = format_revision_message(_posting(), _materials(), "cover_letter")
     assert message.startswith("Updated cover letter for Solutions Architect at Anthropic\n")
     assert message.endswith("Reply: approve / reject / or tell me what else to change")
+
+
+from pypdf import PdfReader
+
+
+def _pdf_text(path) -> str:
+    return "\n".join(page.extract_text() for page in PdfReader(str(path)).pages)
+
+
+def _recorder():
+    events = []
+
+    def send_call(text, recipient):
+        events.append(("text", text))
+
+    def send_file_call(path, recipient):
+        events.append(("file", Path(path).name))
+
+    return events, send_call, send_file_call
+
+
+def _one_reply(text):
+    return lambda db_path, recipient: [(text, None, 819319500000000000)]
+
+
+def _write_archives(tmp_path):
+    (tmp_path / "resume.md").write_text("resume archive")
+    (tmp_path / "answers.md").write_text("answers archive")
+
+
+def _save_pending_with_rendered_files(tmp_path, kind="top_pick", remaining_pool=()):
+    files = render_material_files(_materials(), tmp_path / "outbox" / "2026-11-29-anthropic-top-pick")
+    pending = PendingDecision(
+        posting=_posting("Top Pick"), materials=_materials(), remaining_pool=list(remaining_pool),
+        kind=kind, sent_at="2026-11-29T09:00:00+00:00", files=files,
+    )
+    state_path = tmp_path / "state.json"
+    save_state(MessagingState(pending=pending, backlog=[], queued_offers=[], last_checked_at=None), state_path)
+    return state_path, files
+
+
+def _classified(monkeypatch, category, edit_target="", feedback="", backlog_index=-1):
+    monkeypatch.setattr(
+        messaging_module, "classify_reply",
+        lambda text, context, api_call=None: {
+            "category": category, "edit_target": edit_target, "feedback": feedback, "backlog_index": backlog_index,
+        },
+    )
+
+
+def test_send_materials_message_sends_text_then_resume_then_cover_letter():
+    events, send_call, send_file_call = _recorder()
+    files = MaterialFiles(resume_pdf="/x/resume.pdf", cover_letter_pdf="/x/cover_letter.pdf")
+    messaging.send_materials_message("hello", files, "user@example.com", send_call, send_file_call)
+    assert events == [("text", "hello"), ("file", "resume.pdf"), ("file", "cover_letter.pdf")]
+
+
+def test_run_send_step_sends_pdfs_and_records_their_paths(tmp_path, monkeypatch):
+    events, send_call, send_file_call = _recorder()
+    monkeypatch.setattr(messaging, "run_pipeline", lambda *a, **k: [_scored()])
+    monkeypatch.setattr(messaging, "tailor_top_pick", lambda *a, **k: _materials())
+    messaging.run_send_step(
+        tmp_path / "t", tmp_path / "l", tmp_path / "p", tmp_path / "r", tmp_path / "a",
+        tmp_path / "state.json", "user@example.com",
+        send_call=send_call, send_file_call=send_file_call, outbox_dir=tmp_path / "outbox",
+        now="2026-11-29T09:00:00+00:00",
+    )
+    assert events[0][0] == "text" and events[0][1].startswith("Today's pick: ")
+    assert events[1:] == [("file", "resume.pdf"), ("file", "cover_letter.pdf")]
+    files = load_state(tmp_path / "state.json").pending.files
+    assert Path(files.resume_pdf).exists() and Path(files.cover_letter_pdf).exists()
+    assert Path(files.resume_pdf).parent == tmp_path / "outbox" / "2026-11-29-anthropic-solutions-architect"
+
+
+def test_run_send_step_uses_default_outbox_when_none_given(tmp_path, monkeypatch):
+    monkeypatch.setattr(messaging, "run_pipeline", lambda *a, **k: [_scored()])
+    monkeypatch.setattr(messaging, "tailor_top_pick", lambda *a, **k: _materials())
+    messaging.run_send_step(
+        tmp_path / "t", tmp_path / "l", tmp_path / "p", tmp_path / "r", tmp_path / "a",
+        tmp_path / "state.json", "user@example.com",
+        send_call=lambda t, r: None, send_file_call=lambda p, r: None,
+        now="2026-11-29T09:00:00+00:00",
+    )
+    files = load_state(tmp_path / "state.json").pending.files
+    assert messaging.DEFAULT_OUTBOX_DIR in Path(files.resume_pdf).parents
+
+
+def test_run_send_step_records_nothing_pending_when_a_file_send_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(messaging, "run_pipeline", lambda *a, **k: [_scored()])
+    monkeypatch.setattr(messaging, "tailor_top_pick", lambda *a, **k: _materials())
+
+    def failing(path, recipient):
+        raise RuntimeError("messages unavailable")
+
+    with pytest.raises(RuntimeError):
+        messaging.run_send_step(
+            tmp_path / "t", tmp_path / "l", tmp_path / "p", tmp_path / "r", tmp_path / "a",
+            tmp_path / "state.json", "user@example.com",
+            send_call=lambda t, r: None, send_file_call=failing, outbox_dir=tmp_path / "outbox",
+        )
+    assert load_state(tmp_path / "state.json").pending is None
+
+
+def test_cover_letter_edit_resends_both_files_and_leaves_resume_content_unchanged(tmp_path, monkeypatch):
+    state_path, files = _save_pending_with_rendered_files(tmp_path)
+    resume_before = _pdf_text(files.resume_pdf)
+    events, send_call, send_file_call = _recorder()
+    _classified(monkeypatch, "edit", edit_target="cover_letter", feedback="shorter")
+    monkeypatch.setattr(messaging, "revise_cover_letter", lambda *a, **k: "REVISED LETTER")
+    _write_archives(tmp_path)
+    messaging.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=_one_reply("shorter please"), send_call=send_call, send_file_call=send_file_call,
+        outbox_dir=tmp_path / "outbox", now="2026-11-29T10:00:00+00:00",
+    )
+    assert [e[0] for e in events] == ["text", "file", "file"]
+    assert events[0][1].startswith("Updated cover letter for ")
+    after = load_state(state_path).pending.files
+    assert after == files
+    assert _pdf_text(after.resume_pdf) == resume_before
+    assert "REVISED LETTER" in _pdf_text(after.cover_letter_pdf)
+
+
+def test_approve_records_paths_to_pdfs_that_exist(tmp_path, monkeypatch):
+    state_path, files = _save_pending_with_rendered_files(tmp_path)
+    _classified(monkeypatch, "approve")
+    messaging.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=_one_reply("yes"), send_call=lambda t, r: None, send_file_call=lambda p, r: None,
+        outbox_dir=tmp_path / "outbox", now="2026-11-29T10:00:00+00:00",
+    )
+    approved = load_state(state_path).approved[-1]
+    assert approved.files == files and Path(approved.files.resume_pdf).exists()
+
+
+def test_hold_carries_pdf_paths_into_the_backlog(tmp_path, monkeypatch):
+    state_path, files = _save_pending_with_rendered_files(tmp_path, kind="backlog_offer")
+    _classified(monkeypatch, "hold")
+    messaging.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=_one_reply("hold it"), send_call=lambda t, r: None, send_file_call=lambda p, r: None,
+        outbox_dir=tmp_path / "outbox", now="2026-11-29T10:00:00+00:00",
+    )
+    state = load_state(state_path)
+    assert state.pending is None and state.backlog[-1].files == files
+
+
+def test_backlog_entry_without_files_gets_pdfs_rendered_when_resurfaced(tmp_path, monkeypatch):
+    state_path = tmp_path / "state.json"
+    entry = BacklogEntry(posting=_posting("Backlog Role"), materials=_materials(), added_at="2026-11-28T09:00:00+00:00")
+    save_state(MessagingState(pending=None, backlog=[entry], queued_offers=[], last_checked_at="2026-11-28T09:00:00+00:00"), state_path)
+    events, send_call, send_file_call = _recorder()
+    _classified(monkeypatch, "backlog_reference", backlog_index=0)
+    messaging.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=_one_reply("the backlog one"), send_call=send_call, send_file_call=send_file_call,
+        outbox_dir=tmp_path / "outbox", now="2026-11-29T10:00:00+00:00",
+    )
+    assert [e[0] for e in events] == ["text", "file", "file"]
+    files = load_state(state_path).pending.files
+    assert Path(files.resume_pdf).exists() and Path(files.cover_letter_pdf).exists()
+
+
+def test_backlog_entry_whose_pdfs_were_deleted_gets_them_rendered_again(tmp_path, monkeypatch):
+    state_path = tmp_path / "state.json"
+    gone = MaterialFiles(str(tmp_path / "gone" / "resume.pdf"), str(tmp_path / "gone" / "cover_letter.pdf"))
+    entry = BacklogEntry(posting=_posting("Backlog Role"), materials=_materials(), added_at="2026-11-28T09:00:00+00:00", files=gone)
+    save_state(MessagingState(pending=None, backlog=[entry], queued_offers=[], last_checked_at="2026-11-28T09:00:00+00:00"), state_path)
+    _classified(monkeypatch, "backlog_reference", backlog_index=0)
+    messaging.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=_one_reply("the backlog one"), send_call=lambda t, r: None, send_file_call=lambda p, r: None,
+        outbox_dir=tmp_path / "outbox", now="2026-11-29T10:00:00+00:00",
+    )
+    files = load_state(state_path).pending.files
+    assert files != gone and Path(files.resume_pdf).exists()
+
+
+def test_reject_cascade_sends_pdfs_for_the_next_candidate(tmp_path, monkeypatch):
+    next_candidate = ScoredPosting(posting=_posting("Next Candidate"), score=10.0, reasons=[], relevance_tier="worth considering")
+    state_path, files = _save_pending_with_rendered_files(tmp_path, remaining_pool=[next_candidate])
+    events, send_call, send_file_call = _recorder()
+    _classified(monkeypatch, "reject")
+    monkeypatch.setattr(messaging, "tailor_top_pick", lambda *a, **k: _materials())
+    messaging.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=_one_reply("no"), send_call=send_call, send_file_call=send_file_call,
+        outbox_dir=tmp_path / "outbox", now="2026-11-29T10:00:00+00:00",
+    )
+    assert [e[0] for e in events] == ["text", "file", "file"]
+    pending = load_state(state_path).pending
+    assert pending.posting.title == "Next Candidate"
+    assert "next-candidate" in Path(pending.files.resume_pdf).parent.name
+    assert pending.files != files
+
+
+def test_promoted_same_day_offer_sends_pdfs(tmp_path, monkeypatch):
+    state_path, _ = _save_pending_with_rendered_files(tmp_path)
+    state = load_state(state_path)
+    offer = ScoredPosting(posting=_posting("Queued Role"), score=15.0, reasons=[], relevance_tier="strong fit")
+    save_state(replace(state, queued_offers=[offer]), state_path)
+    events, send_call, send_file_call = _recorder()
+    _classified(monkeypatch, "approve")
+    monkeypatch.setattr(messaging, "tailor_top_pick", lambda *a, **k: _materials())
+    messaging.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=_one_reply("yes"), send_call=send_call, send_file_call=send_file_call,
+        outbox_dir=tmp_path / "outbox", now="2026-11-29T10:00:00+00:00",
+    )
+    assert [e[0] for e in events] == ["text", "text", "file", "file"]
+    pending = load_state(state_path).pending
+    assert pending.posting.title == "Queued Role" and Path(pending.files.resume_pdf).exists()
+
+
+@pytest.mark.parametrize("action,step_name", [("send", "run_send_step"), ("check-replies", "run_check_replies_step")])
+def test_main_passes_outbox_to_both_steps(monkeypatch, action, step_name):
+    monkeypatch.setenv("ACCIO_RECIPIENT_HANDLE", "user@example.com")
+    monkeypatch.setattr(messaging_module, "_load_dotenv", lambda *a, **k: None)
+    calls = []
+    monkeypatch.setattr(messaging_module, step_name, lambda *a, **k: calls.append(k))
+    monkeypatch.setattr(sys, "argv", ["accio", action, "--outbox", "/tmp/o"])
+    messaging_module.main()
+    assert calls == [{"outbox_dir": Path("/tmp/o")}]

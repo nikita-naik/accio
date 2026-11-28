@@ -20,7 +20,7 @@ from accio.messaging_state import (
     save_state,
 )
 from accio.models import JobPosting
-from accio.pdf_render import find_gaps
+from accio.pdf_render import MaterialFiles, find_gaps, outbox_folder, render_material_files
 from accio.pipeline import _load_dotenv, run_pipeline
 from accio.scoring import ScoredPosting
 from accio.tailoring import (
@@ -454,6 +454,48 @@ def format_processing_failed_message() -> str:
     )
 
 
+def send_materials_message(
+    text: str,
+    files: MaterialFiles,
+    recipient: str,
+    send_call: Callable[[str, str], None] | None = None,
+    send_file_call: Callable[[str, str], None] | None = None,
+) -> None:
+    send_imessage(text, recipient, send_call)
+    send_attachment(files.resume_pdf, recipient, send_file_call)
+    send_attachment(files.cover_letter_pdf, recipient, send_file_call)
+
+
+def _resolve_outbox_dir(outbox_dir: Path | None) -> Path:
+    resolved = outbox_dir if outbox_dir is not None else DEFAULT_OUTBOX_DIR
+    if Path.home() / "Pictures" not in resolved.expanduser().resolve().parents:
+        logger.warning(
+            "Outbox %s is not under ~/Pictures -- Messages may silently drop the attachments.", resolved,
+        )
+    return resolved
+
+
+def _files_exist(files: MaterialFiles | None) -> bool:
+    return files is not None and Path(files.resume_pdf).is_file() and Path(files.cover_letter_pdf).is_file()
+
+
+def _render_for_posting(posting: JobPosting, materials: TailoredMaterials, outbox_dir: Path, now: str) -> MaterialFiles:
+    return render_material_files(materials, outbox_folder(outbox_dir, posting, now))
+
+
+def _files_for_entry(entry: BacklogEntry, outbox_dir: Path, now: str) -> MaterialFiles:
+    if _files_exist(entry.files):
+        return entry.files
+    return _render_for_posting(entry.posting, entry.materials, outbox_dir, now)
+
+
+def _rerender_pending(pending: PendingDecision, materials: TailoredMaterials, outbox_dir: Path, now: str) -> MaterialFiles:
+    # An edit keeps the pick's existing folder, so the approved paths never change.
+    if pending.files is not None:
+        return render_material_files(materials, Path(pending.files.resume_pdf).parent)
+    return _render_for_posting(pending.posting, materials, outbox_dir, now)
+
+
 def run_send_step(
     targets_path: Path,
     log_path: Path,
@@ -468,6 +510,8 @@ def run_send_step(
     answers_api_call: Callable[[str, str], object] | None = None,
     send_call: Callable[[str, str], None] | None = None,
     now: str | None = None,
+    send_file_call: Callable[[str, str], None] | None = None,
+    outbox_dir: Path | None = None,
 ) -> None:
     state = load_state(state_path)
     if state.pending is not None:
@@ -495,8 +539,9 @@ def run_send_step(
     # never "not a fit" or unjudged ones.
     remaining_pool = [s for s in rest if s.relevance_tier == "worth considering"]
 
+    files = _render_for_posting(top_pick.posting, materials, _resolve_outbox_dir(outbox_dir), _utc_iso(now))
     message = format_decision_message(top_pick, materials) + format_backlog_footer(state.backlog)
-    send_imessage(message, recipient, send_call)
+    send_materials_message(message, files, recipient, send_call, send_file_call)
     # Stamped after the send (not before the minutes-long pipeline/tailoring
     # run), so it is a tight lower bound on what can be a reply to it.
     sent_at = _utc_iso(now)
@@ -505,7 +550,7 @@ def run_send_step(
         state,
         pending=PendingDecision(
             posting=top_pick.posting, materials=materials,
-            remaining_pool=remaining_pool, kind="top_pick", sent_at=sent_at,
+            remaining_pool=remaining_pool, kind="top_pick", sent_at=sent_at, files=files,
         ),
         queued_offers=queued_offers,
     )
@@ -543,6 +588,8 @@ def run_check_replies_step(
     promote_answers_api_call: Callable[[str, str], object] | None = None,
     send_call: Callable[[str, str], None] | None = None,
     now: str | None = None,
+    send_file_call: Callable[[str, str], None] | None = None,
+    outbox_dir: Path | None = None,
 ) -> None:
     now = _utc_iso(now)
     state = load_state(state_path)
@@ -560,6 +607,7 @@ def run_check_replies_step(
         return
 
     latest = messages[-1]
+    outbox = _resolve_outbox_dir(outbox_dir)
     context = _build_reply_context(state.pending, state.backlog)
     classification = classify_reply(latest["text"], context, api_call=classify_api_call)
     category = classification["category"]
@@ -590,10 +638,11 @@ def run_check_replies_step(
                 send_imessage(acknowledgment, recipient, send_call)
             else:
                 new_backlog = [e for e in state.backlog if e.posting.url != entry.posting.url]
-                send_imessage(format_backlog_offer_message_from_entry(entry), recipient, send_call)
+                files = _files_for_entry(entry, outbox, now)
+                send_materials_message(format_backlog_offer_message_from_entry(entry), files, recipient, send_call, send_file_call)
                 state = replace(
                     state,
-                    pending=PendingDecision(posting=entry.posting, materials=entry.materials, remaining_pool=[], kind="backlog_offer", sent_at=now),
+                    pending=PendingDecision(posting=entry.posting, materials=entry.materials, remaining_pool=[], kind="backlog_offer", sent_at=now, files=files),
                     backlog=new_backlog,
                 )
 
@@ -605,12 +654,12 @@ def run_check_replies_step(
                 category = "ambiguous"
 
             if category == "approve":
-                approval = ApprovedDecision(posting=pending.posting, materials=pending.materials, approved_at=now)
+                approval = ApprovedDecision(posting=pending.posting, materials=pending.materials, approved_at=now, files=pending.files)
                 state = replace(state, pending=None, approved=[*state.approved, approval])
                 send_imessage(format_approval_confirmation(pending.posting), recipient, send_call)
 
             elif category == "hold":
-                held = BacklogEntry(posting=pending.posting, materials=pending.materials, added_at=now)
+                held = BacklogEntry(posting=pending.posting, materials=pending.materials, added_at=now, files=pending.files)
                 backlog = [e for e in state.backlog if e.posting.url != held.posting.url]
                 state = replace(state, pending=None, backlog=[*backlog, held])
                 send_imessage(format_hold_confirmation(pending.posting), recipient, send_call)
@@ -619,10 +668,14 @@ def run_check_replies_step(
                 if pending.remaining_pool:
                     next_candidate, *rest_pool = pending.remaining_pool
                     materials = tailor_top_pick(next_candidate, resume_archive_path, answers_archive_path)
-                    send_imessage(format_decision_message(next_candidate, materials) + format_backlog_footer(state.backlog), recipient, send_call)
+                    files = _render_for_posting(next_candidate.posting, materials, outbox, now)
+                    send_materials_message(
+                        format_decision_message(next_candidate, materials) + format_backlog_footer(state.backlog),
+                        files, recipient, send_call, send_file_call,
+                    )
                     state = replace(
                         state,
-                        pending=PendingDecision(posting=next_candidate.posting, materials=materials, remaining_pool=rest_pool, kind="top_pick", sent_at=now),
+                        pending=PendingDecision(posting=next_candidate.posting, materials=materials, remaining_pool=rest_pool, kind="top_pick", sent_at=now, files=files),
                     )
                 else:
                     state = replace(state, pending=None)
@@ -633,15 +686,24 @@ def run_check_replies_step(
                 resume_archive = resume_archive_path.read_text()
                 answers_archive = answers_archive_path.read_text()
                 materials = pending.materials
+                files = pending.files
                 feedback = classification["feedback"]
                 if classification["edit_target"] == "resume":
                     revised = revise_resume(posting, resume_archive, materials.resume_text, feedback, api_call=revise_resume_api_call)
                     materials = TailoredMaterials(resume_text=revised, cover_letter_text=materials.cover_letter_text, question_answers=materials.question_answers)
-                    send_imessage(format_revision_message(posting, materials, classification["edit_target"]), recipient, send_call)
+                    files = _rerender_pending(pending, materials, outbox, now)
+                    send_materials_message(
+                        format_revision_message(posting, materials, classification["edit_target"]),
+                        files, recipient, send_call, send_file_call,
+                    )
                 elif classification["edit_target"] == "cover_letter":
                     revised = revise_cover_letter(posting, resume_archive, answers_archive, materials.resume_text, materials.cover_letter_text, feedback, api_call=revise_cover_letter_api_call)
                     materials = TailoredMaterials(resume_text=materials.resume_text, cover_letter_text=revised, question_answers=materials.question_answers)
-                    send_imessage(format_revision_message(posting, materials, classification["edit_target"]), recipient, send_call)
+                    files = _rerender_pending(pending, materials, outbox, now)
+                    send_materials_message(
+                        format_revision_message(posting, materials, classification["edit_target"]),
+                        files, recipient, send_call, send_file_call,
+                    )
                 else:
                     from accio.applications import fetch_application_questions
                     questions = fetch_application_questions(posting)
@@ -656,8 +718,12 @@ def run_check_replies_step(
                             materials.question_answers, feedback, api_call=revise_answers_api_call,
                         )
                         materials = TailoredMaterials(resume_text=materials.resume_text, cover_letter_text=materials.cover_letter_text, question_answers=revised)
-                        send_imessage(format_revision_message(posting, materials, classification["edit_target"]), recipient, send_call)
-                state = replace(state, pending=replace(pending, materials=materials))
+                        files = _rerender_pending(pending, materials, outbox, now)
+                        send_materials_message(
+                            format_revision_message(posting, materials, classification["edit_target"]),
+                            files, recipient, send_call, send_file_call,
+                        )
+                state = replace(state, pending=replace(pending, materials=materials, files=files))
 
             else:
                 send_imessage(format_clarification_message(), recipient, send_call)
@@ -674,10 +740,11 @@ def run_check_replies_step(
                     promoted = next((e for e in state.backlog if e.posting.url == next_request.posting_url), None)
                 if promoted is not None:
                     new_backlog = [e for e in state.backlog if e.posting.url != promoted.posting.url]
-                    send_imessage(format_backlog_offer_message_from_entry(promoted), recipient, send_call)
+                    files = _files_for_entry(promoted, outbox, now)
+                    send_materials_message(format_backlog_offer_message_from_entry(promoted), files, recipient, send_call, send_file_call)
                     state = replace(
                         state,
-                        pending=PendingDecision(posting=promoted.posting, materials=promoted.materials, remaining_pool=[], kind="backlog_offer", sent_at=now),
+                        pending=PendingDecision(posting=promoted.posting, materials=promoted.materials, remaining_pool=[], kind="backlog_offer", sent_at=now, files=files),
                         backlog=new_backlog, queued_backlog_requests=remaining_requests,
                     )
                 else:
@@ -691,10 +758,11 @@ def run_check_replies_step(
                     resume_api_call=promote_resume_api_call, cover_letter_api_call=promote_cover_letter_api_call,
                     answers_api_call=promote_answers_api_call,
                 )
-                send_imessage(format_backlog_offer_message(next_offer, offer_materials), recipient, send_call)
+                files = _render_for_posting(next_offer.posting, offer_materials, outbox, now)
+                send_materials_message(format_backlog_offer_message(next_offer, offer_materials), files, recipient, send_call, send_file_call)
                 state = replace(
                     state,
-                    pending=PendingDecision(posting=next_offer.posting, materials=offer_materials, remaining_pool=[], kind="backlog_offer", sent_at=now),
+                    pending=PendingDecision(posting=next_offer.posting, materials=offer_materials, remaining_pool=[], kind="backlog_offer", sent_at=now, files=files),
                     queued_offers=rest,
                 )
 
@@ -722,6 +790,10 @@ def main() -> None:
     parser.add_argument("--resume-archive", type=Path, default=Path("data/repository-resume.md"))
     parser.add_argument("--answers-archive", type=Path, default=Path("data/repository-application-answers.md"))
     parser.add_argument("--state", type=Path, default=Path("data/messaging_state.json"))
+    parser.add_argument(
+        "--outbox", type=Path, default=None,
+        help="Folder for outgoing PDFs (default: ~/Pictures/accio-outbox; Messages only delivers from under ~/Pictures)",
+    )
     args = parser.parse_args()
 
     recipient = os.environ.get("ACCIO_RECIPIENT_HANDLE")
@@ -732,10 +804,10 @@ def main() -> None:
     if args.action == "send":
         run_send_step(
             args.targets, args.log, args.profile, args.resume_archive, args.answers_archive,
-            args.state, recipient,
+            args.state, recipient, outbox_dir=args.outbox,
         )
     else:
-        run_check_replies_step(args.state, args.resume_archive, args.answers_archive, recipient)
+        run_check_replies_step(args.state, args.resume_archive, args.answers_archive, recipient, outbox_dir=args.outbox)
 
 
 if __name__ == "__main__":
