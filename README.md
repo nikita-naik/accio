@@ -10,7 +10,7 @@ Originally prototyped under the name "Erised."
 
 **Core Loop is built and merged** — config, job sourcing (Greenhouse, Lever,
 and Ashby), dedup against your application history, and scoring/ranking,
-ending at a CLI that prints today's top candidate roles. 44 tests passing.
+ending at a CLI that prints today's top candidate roles. 83 tests passing.
 See `docs/superpowers/specs/2026-11-27-core-loop-design.md` for the full
 design, `docs/superpowers/plans/2026-11-27-core-loop-foundation-sourcing-scoring.md`
 for the original foundation plan, and
@@ -20,16 +20,20 @@ sourcing addition.
 It does **not** yet implement tailoring, iMessage, or submission — see
 "What's next" below.
 
-**In design, not yet planned or built:** description-based relevance
-scoring. A live run surfaced that title-only keyword matching can't tell a
-genuinely matching customer-facing role (e.g. "Applied AI Engineer,
-Commercial") from a superficially similar but irrelevant one (e.g. "Staff+
-Software Engineer, Deployment") — both share the same keywords, but only
-the actual job description reveals which is which. The design (an LLM
-reads each shortlisted posting's real description and judges fit) is
-written and approved: see
-`docs/superpowers/specs/2026-11-28-description-relevance-scoring-design.md`.
-Not yet turned into an implementation plan.
+**Description-based relevance scoring is built.** Title-only keyword
+matching can't tell a genuinely matching customer-facing role (e.g.
+"Applied AI Engineer, Commercial") from a superficially similar but
+irrelevant one (e.g. "Staff+ Software Engineer, Deployment"), so after
+keyword ranking, an LLM (Claude, via the `anthropic` package) reads each of
+the top 20 shortlisted postings' actual descriptions against your
+relevance profile, tiers each one **strong fit / worth considering / not a
+fit** with a one-line reason, and reorders the shortlist by tier (ties
+broken by keyword score). Requires the `ANTHROPIC_API_KEY` environment
+variable; if it's missing, the profile file is missing, or the API call
+fails, the pipeline logs a warning and falls back to the keyword-ranked
+order. See
+`docs/superpowers/specs/2026-11-28-description-relevance-scoring-design.md`
+and `docs/superpowers/plans/2026-11-28-description-relevance-scoring.md`.
 
 ## Project layout
 
@@ -59,13 +63,20 @@ pytest` always works.)
 To run against real data: copy `data/.example/targets.yaml` to
 `data/targets.yaml` and fill in real companies (with their Greenhouse board
 token, Lever slug, or Ashby slug) and preferences; export your tracking
-spreadsheet to `data/applications_log.csv`.
+spreadsheet to `data/applications_log.csv`; copy
+`data/.example/relevance_profile.md` to `data/relevance_profile.md` and
+replace the placeholders with your real profile.
 
 ## Usage
 
-    python -m accio.pipeline --targets data/targets.yaml --log data/applications_log.csv
+    export ANTHROPIC_API_KEY=...
+    python -m accio.pipeline --targets data/targets.yaml --log data/applications_log.csv --profile data/relevance_profile.md
 
-Prints today's ranked candidate roles with score rationale. Add `--top N`
+Prints today's ranked candidate roles with score rationale (including each
+shortlisted role's `relevance (<tier>): <reason>` line). `--profile`
+defaults to `data/relevance_profile.md`; relevance scoring needs
+`ANTHROPIC_API_KEY` set and the `anthropic` package installed (a declared
+dependency), and is skipped with a logged warning otherwise. Add `--top N`
 to control how many ranked candidates are printed (default 5). Nothing is
 tailored, messaged, or submitted yet.
 
@@ -73,12 +84,10 @@ tailored, messaged, or submitted yet.
 
 In rough priority order, based on where the design work stands:
 
-1. Turn the description-based relevance scoring design into an
-   implementation plan and build it.
-2. Tailoring: generate resume/cover-letter/application-question answers per
+1. Tailoring: generate resume/cover-letter/application-question answers per
    role, drawing on `data/repository-resume.md` and
    `data/repository-application-answers.md`.
-3. Messaging: the iMessage approval loop, including the still-deferred
+2. Messaging: the iMessage approval loop, including the still-deferred
    backlog/multi-submission-flagging mechanism named in the relevance
    scoring design.
-4. Submission: browser automation, gated on your iMessage approval.
+3. Submission: browser automation, gated on your iMessage approval.
