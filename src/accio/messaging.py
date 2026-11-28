@@ -6,6 +6,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -114,6 +115,61 @@ def _default_send_file_call(path: str, recipient: str) -> None:
         "end tell"
     )
     subprocess.run(["osascript", "-e", script], check=True, capture_output=True, text=True)
+
+
+_ATTACHMENT_STATUS_SQL = """
+SELECT attachment.transfer_name, attachment.transfer_state, message.is_sent, message.error
+FROM attachment
+JOIN message_attachment_join ON message_attachment_join.attachment_id = attachment.ROWID
+JOIN message ON message.ROWID = message_attachment_join.message_id
+WHERE message.is_from_me = 1
+  AND message.date > ?
+  AND attachment.transfer_name IN ({placeholders})
+ORDER BY message.date ASC
+"""
+
+
+def _default_attachment_status_call(db_path: Path, filenames: list[str], sent_after_ns: int) -> list[tuple]:
+    sql = _ATTACHMENT_STATUS_SQL.format(placeholders=", ".join("?" for _ in filenames))
+    connection = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        return connection.execute(sql, (sent_after_ns, *filenames)).fetchall()
+    finally:
+        connection.close()
+
+
+def _attachment_row_delivered(row: tuple) -> bool:
+    # UNCALIBRATED best guess (transfer finished, message sent, no error):
+    # tune against real chat.db rows once Full Disk Access is available.
+    _name, transfer_state, is_sent, error = row
+    return transfer_state == 5 and is_sent == 1 and error == 0
+
+
+def confirm_attachments_delivered(
+    filenames: list[str],
+    sent_after: str,
+    db_path: Path | None = None,
+    status_call: Callable[[Path, list[str], int], list[tuple]] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    attempts: int = 10,
+    interval: float = 3.0,
+) -> bool | None:
+    """True if every file shows as delivered, False if not after polling,
+    None if the Messages database can't be read (delivery unconfirmed)."""
+    db_path = db_path or Path.home() / "Library" / "Messages" / "chat.db"
+    sent_after_ns = int((_parse_utc(sent_after) - _MAC_EPOCH).total_seconds() * 1_000_000_000)
+    for attempt in range(attempts):
+        if attempt:
+            sleep(interval)
+        try:
+            rows = (status_call or _default_attachment_status_call)(db_path, filenames, sent_after_ns)
+        except sqlite3.Error as error:
+            logger.warning("Attachment delivery is unconfirmed: can't read the Messages database (%s).", error)
+            return None
+        delivered = {row[0] for row in rows if _attachment_row_delivered(row)}
+        if delivered.issuperset(filenames):
+            return True
+    return False
 
 
 def fetch_new_messages(
@@ -423,6 +479,13 @@ def format_backlog_footer(backlog: list[BacklogEntry]) -> str:
     return f"\n\nStill in your backlog: {names}"
 
 
+def format_attachment_warning() -> str:
+    return (
+        "Heads up: I couldn't confirm the PDFs were delivered. If you don't see "
+        "resume.pdf and cover_letter.pdf above, tell me."
+    )
+
+
 def format_pool_exhausted_message() -> str:
     return "Nothing cleared today -- every candidate in today's pool was rejected."
 
@@ -460,10 +523,18 @@ def send_materials_message(
     recipient: str,
     send_call: Callable[[str, str], None] | None = None,
     send_file_call: Callable[[str, str], None] | None = None,
+    confirm_call: Callable[[list[str], str], bool | None] | None = None,
 ) -> None:
     send_imessage(text, recipient, send_call)
+    sent_after = _utc_iso(None)
     send_attachment(files.resume_pdf, recipient, send_file_call)
     send_attachment(files.cover_letter_pdf, recipient, send_file_call)
+    filenames = [Path(files.resume_pdf).name, Path(files.cover_letter_pdf).name]
+    # A scripted send can succeed while Messages silently drops the file.
+    delivered = (confirm_call or confirm_attachments_delivered)(filenames, sent_after)
+    if delivered is False:
+        logger.warning("Attachments %s were not confirmed delivered.", filenames)
+        send_imessage(format_attachment_warning(), recipient, send_call)
 
 
 def _resolve_outbox_dir(outbox_dir: Path | None) -> Path:
@@ -512,6 +583,7 @@ def run_send_step(
     now: str | None = None,
     send_file_call: Callable[[str, str], None] | None = None,
     outbox_dir: Path | None = None,
+    confirm_call: Callable[[list[str], str], bool | None] | None = None,
 ) -> None:
     state = load_state(state_path)
     if state.pending is not None:
@@ -541,7 +613,7 @@ def run_send_step(
 
     files = _render_for_posting(top_pick.posting, materials, _resolve_outbox_dir(outbox_dir), _utc_iso(now))
     message = format_decision_message(top_pick, materials) + format_backlog_footer(state.backlog)
-    send_materials_message(message, files, recipient, send_call, send_file_call)
+    send_materials_message(message, files, recipient, send_call, send_file_call, confirm_call)
     # Stamped after the send (not before the minutes-long pipeline/tailoring
     # run), so it is a tight lower bound on what can be a reply to it.
     sent_at = _utc_iso(now)
@@ -590,6 +662,7 @@ def run_check_replies_step(
     now: str | None = None,
     send_file_call: Callable[[str, str], None] | None = None,
     outbox_dir: Path | None = None,
+    confirm_call: Callable[[list[str], str], bool | None] | None = None,
 ) -> None:
     now = _utc_iso(now)
     state = load_state(state_path)
@@ -639,7 +712,7 @@ def run_check_replies_step(
             else:
                 new_backlog = [e for e in state.backlog if e.posting.url != entry.posting.url]
                 files = _files_for_entry(entry, outbox, now)
-                send_materials_message(format_backlog_offer_message_from_entry(entry), files, recipient, send_call, send_file_call)
+                send_materials_message(format_backlog_offer_message_from_entry(entry), files, recipient, send_call, send_file_call, confirm_call)
                 state = replace(
                     state,
                     pending=PendingDecision(posting=entry.posting, materials=entry.materials, remaining_pool=[], kind="backlog_offer", sent_at=now, files=files),
@@ -671,7 +744,7 @@ def run_check_replies_step(
                     files = _render_for_posting(next_candidate.posting, materials, outbox, now)
                     send_materials_message(
                         format_decision_message(next_candidate, materials) + format_backlog_footer(state.backlog),
-                        files, recipient, send_call, send_file_call,
+                        files, recipient, send_call, send_file_call, confirm_call,
                     )
                     state = replace(
                         state,
@@ -694,7 +767,7 @@ def run_check_replies_step(
                     files = _rerender_pending(pending, materials, outbox, now)
                     send_materials_message(
                         format_revision_message(posting, materials, classification["edit_target"]),
-                        files, recipient, send_call, send_file_call,
+                        files, recipient, send_call, send_file_call, confirm_call,
                     )
                 elif classification["edit_target"] == "cover_letter":
                     revised = revise_cover_letter(posting, resume_archive, answers_archive, materials.resume_text, materials.cover_letter_text, feedback, api_call=revise_cover_letter_api_call)
@@ -702,7 +775,7 @@ def run_check_replies_step(
                     files = _rerender_pending(pending, materials, outbox, now)
                     send_materials_message(
                         format_revision_message(posting, materials, classification["edit_target"]),
-                        files, recipient, send_call, send_file_call,
+                        files, recipient, send_call, send_file_call, confirm_call,
                     )
                 else:
                     from accio.applications import fetch_application_questions
@@ -721,7 +794,7 @@ def run_check_replies_step(
                         files = _rerender_pending(pending, materials, outbox, now)
                         send_materials_message(
                             format_revision_message(posting, materials, classification["edit_target"]),
-                            files, recipient, send_call, send_file_call,
+                            files, recipient, send_call, send_file_call, confirm_call,
                         )
                 state = replace(state, pending=replace(pending, materials=materials, files=files))
 
@@ -741,7 +814,7 @@ def run_check_replies_step(
                 if promoted is not None:
                     new_backlog = [e for e in state.backlog if e.posting.url != promoted.posting.url]
                     files = _files_for_entry(promoted, outbox, now)
-                    send_materials_message(format_backlog_offer_message_from_entry(promoted), files, recipient, send_call, send_file_call)
+                    send_materials_message(format_backlog_offer_message_from_entry(promoted), files, recipient, send_call, send_file_call, confirm_call)
                     state = replace(
                         state,
                         pending=PendingDecision(posting=promoted.posting, materials=promoted.materials, remaining_pool=[], kind="backlog_offer", sent_at=now, files=files),
@@ -759,7 +832,7 @@ def run_check_replies_step(
                     answers_api_call=promote_answers_api_call,
                 )
                 files = _render_for_posting(next_offer.posting, offer_materials, outbox, now)
-                send_materials_message(format_backlog_offer_message(next_offer, offer_materials), files, recipient, send_call, send_file_call)
+                send_materials_message(format_backlog_offer_message(next_offer, offer_materials), files, recipient, send_call, send_file_call, confirm_call)
                 state = replace(
                     state,
                     pending=PendingDecision(posting=next_offer.posting, materials=offer_materials, remaining_pool=[], kind="backlog_offer", sent_at=now, files=files),

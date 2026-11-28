@@ -17,6 +17,10 @@ def _blocked_send_file_call(*args, **kwargs) -> None:
     raise RuntimeError("real osascript/Messages.app file send attempted in tests")
 
 
+def _blocked_attachment_status_call(*args, **kwargs) -> list:
+    raise RuntimeError("real chat.db attachment read attempted in tests")
+
+
 def _blocked_query_call(*args, **kwargs) -> list:
     raise RuntimeError("real chat.db read attempted in tests")
 
@@ -33,5 +37,6 @@ def _block_real_anthropic_api_calls(monkeypatch, tmp_path):
     monkeypatch.setattr(accio.messaging, "_default_send_call", _blocked_send_call)
     monkeypatch.setattr(accio.messaging, "_default_query_call", _blocked_query_call)
     monkeypatch.setattr(accio.messaging, "_default_send_file_call", _blocked_send_file_call)
+    monkeypatch.setattr(accio.messaging, "_default_attachment_status_call", _blocked_attachment_status_call)
     monkeypatch.setattr(accio.messaging, "DEFAULT_OUTBOX_DIR", tmp_path / "accio-outbox-default")
     monkeypatch.setattr(accio.messaging, "_default_classification_api_call", _blocked_api_call)
