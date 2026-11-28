@@ -15,6 +15,7 @@ from accio.messaging_state import (
     save_state,
 )
 from accio.models import JobPosting
+from accio.pdf_render import MaterialFiles
 from accio.scoring import ScoredPosting
 from accio.tailoring import TailoredMaterials
 
@@ -151,3 +152,34 @@ def test_save_state_leaves_existing_file_intact_and_no_temp_file_when_replace_fa
 
     assert load_state(path) == original
     assert [p.name for p in tmp_path.iterdir()] == ["state.json"]
+
+
+def test_material_files_round_trip_on_pending_backlog_and_approved(tmp_path):
+    files = MaterialFiles(resume_pdf="/x/resume.pdf", cover_letter_pdf="/x/cover_letter.pdf")
+    state = MessagingState(
+        pending=PendingDecision(_posting(), _materials(), [], "top_pick", "2026-11-29T09:00:00+00:00", files=files),
+        backlog=[BacklogEntry(_posting("B"), _materials(), "2026-11-28T09:00:00+00:00", files=files)],
+        queued_offers=[], last_checked_at=None,
+        approved=[ApprovedDecision(_posting("C"), _materials(), "2026-11-28T10:00:00+00:00", files=files)],
+    )
+    path = tmp_path / "state.json"
+    save_state(state, path)
+    assert load_state(path) == state
+
+
+def test_state_written_before_pdf_paths_existed_loads_with_files_none(tmp_path):
+    path = tmp_path / "state.json"
+    save_state(MessagingState(
+        pending=PendingDecision(_posting(), _materials(), [], "top_pick", "2026-11-29T09:00:00+00:00"),
+        backlog=[BacklogEntry(_posting("B"), _materials(), "2026-11-28T09:00:00+00:00")],
+        queued_offers=[], last_checked_at=None,
+        approved=[ApprovedDecision(_posting("C"), _materials(), "2026-11-28T10:00:00+00:00")],
+    ), path)
+    data = json.loads(path.read_text())
+    for record in (data["pending"], data["backlog"][0], data["approved"][0]):
+        record.pop("files", None)
+    path.write_text(json.dumps(data))
+    state = load_state(path)
+    assert state.pending.files is None
+    assert state.backlog[0].files is None
+    assert state.approved[0].files is None

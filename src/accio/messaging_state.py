@@ -8,6 +8,7 @@ from datetime import date
 from pathlib import Path
 
 from accio.models import JobPosting
+from accio.pdf_render import MaterialFiles
 from accio.scoring import ScoredPosting
 from accio.tailoring import TailoredMaterials
 
@@ -19,6 +20,7 @@ class PendingDecision:
     remaining_pool: list[ScoredPosting]
     kind: str
     sent_at: str
+    files: MaterialFiles | None = None
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,7 @@ class BacklogEntry:
     posting: JobPosting
     materials: TailoredMaterials
     added_at: str
+    files: MaterialFiles | None = None
 
 
 @dataclass(frozen=True)
@@ -45,6 +48,7 @@ class ApprovedDecision:
     posting: JobPosting
     materials: TailoredMaterials
     approved_at: str
+    files: MaterialFiles | None = None
 
 
 @dataclass(frozen=True)
@@ -103,6 +107,18 @@ def _materials_from_dict(data: dict) -> TailoredMaterials:
     )
 
 
+def _files_to_dict(files: MaterialFiles | None) -> dict | None:
+    if files is None:
+        return None
+    return {"resume_pdf": files.resume_pdf, "cover_letter_pdf": files.cover_letter_pdf}
+
+
+def _files_from_dict(data: dict | None) -> MaterialFiles | None:
+    if data is None:
+        return None
+    return MaterialFiles(resume_pdf=data["resume_pdf"], cover_letter_pdf=data["cover_letter_pdf"])
+
+
 def _pending_to_dict(pending: PendingDecision) -> dict:
     return {
         "posting": _posting_to_dict(pending.posting),
@@ -110,6 +126,7 @@ def _pending_to_dict(pending: PendingDecision) -> dict:
         "remaining_pool": [_scored_to_dict(s) for s in pending.remaining_pool],
         "kind": pending.kind,
         "sent_at": pending.sent_at,
+        "files": _files_to_dict(pending.files),
     }
 
 
@@ -120,6 +137,7 @@ def _pending_from_dict(data: dict) -> PendingDecision:
         remaining_pool=[_scored_from_dict(s) for s in data["remaining_pool"]],
         kind=data["kind"],
         sent_at=data["sent_at"],
+        files=_files_from_dict(data.get("files")),
     )
 
 
@@ -128,6 +146,7 @@ def _backlog_entry_to_dict(entry: BacklogEntry) -> dict:
         "posting": _posting_to_dict(entry.posting),
         "materials": _materials_to_dict(entry.materials),
         "added_at": entry.added_at,
+        "files": _files_to_dict(entry.files),
     }
 
 
@@ -136,6 +155,7 @@ def _backlog_entry_from_dict(data: dict) -> BacklogEntry:
         posting=_posting_from_dict(data["posting"]),
         materials=_materials_from_dict(data["materials"]),
         added_at=data["added_at"],
+        files=_files_from_dict(data.get("files")),
     )
 
 
@@ -152,6 +172,7 @@ def _approved_to_dict(approved: ApprovedDecision) -> dict:
         "posting": _posting_to_dict(approved.posting),
         "materials": _materials_to_dict(approved.materials),
         "approved_at": approved.approved_at,
+        "files": _files_to_dict(approved.files),
     }
 
 
@@ -160,6 +181,7 @@ def _approved_from_dict(data: dict) -> ApprovedDecision:
         posting=_posting_from_dict(data["posting"]),
         materials=_materials_from_dict(data["materials"]),
         approved_at=data["approved_at"],
+        files=_files_from_dict(data.get("files")),
     )
 
 
