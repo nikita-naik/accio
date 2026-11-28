@@ -15,6 +15,9 @@ from accio.tailoring import (
     generate_cover_letter,
     generate_resume,
     parse_answer_judgments,
+    revise_answers,
+    revise_cover_letter,
+    revise_resume,
     tailor_top_pick,
 )
 
@@ -343,6 +346,66 @@ def test_tailor_top_pick_propagates_resume_generation_failure(tmp_path, monkeypa
             _scored_posting(), resume_archive_path, answers_archive_path,
             resume_api_call=failing_resume_call,
         )
+
+
+def test_revise_resume_includes_previous_draft_and_feedback_in_prompt():
+    captured = {}
+
+    def fake_api_call(system, prompt):
+        captured["prompt"] = prompt
+        return _FakeTextResponse("Revised resume text.")
+
+    result = revise_resume(_posting(), "archive", "PREVIOUS RESUME TEXT", "make it shorter", api_call=fake_api_call)
+
+    assert result == "Revised resume text."
+    assert "PREVIOUS RESUME TEXT" in captured["prompt"]
+    assert "make it shorter" in captured["prompt"]
+
+
+def test_revise_resume_raises_on_early_stop_reason():
+    def fake_api_call(system, prompt):
+        return _FakeTextResponse("", stop_reason="max_tokens")
+
+    with pytest.raises(ValueError):
+        revise_resume(_posting(), "archive", "previous", "feedback", api_call=fake_api_call)
+
+
+def test_revise_cover_letter_includes_previous_draft_and_feedback_in_prompt():
+    captured = {}
+
+    def fake_api_call(system, prompt):
+        captured["prompt"] = prompt
+        return _FakeTextResponse("Revised cover letter.")
+
+    result = revise_cover_letter(
+        _posting(), "resume archive", "answers archive", "drafted resume",
+        "PREVIOUS COVER LETTER", "make it warmer", api_call=fake_api_call,
+    )
+
+    assert result == "Revised cover letter."
+    assert "PREVIOUS COVER LETTER" in captured["prompt"]
+    assert "make it warmer" in captured["prompt"]
+
+
+def test_revise_answers_includes_previous_answers_and_feedback_in_prompt():
+    questions = [ApplicationQuestion(label="Why us?")]
+    captured = {}
+
+    def fake_api_call(system, prompt):
+        captured["prompt"] = prompt
+        return _FakeToolResponse(content=[
+            _FakeToolUseBlock({"answers": [{"index": 0, "answer": "Revised answer."}]})
+        ])
+
+    result = revise_answers(
+        _posting(), questions, "resume archive", "answers archive",
+        "drafted resume", "drafted cover letter", [("Why us?", "PREVIOUS ANSWER")],
+        "be more specific", api_call=fake_api_call,
+    )
+
+    assert result == [("Why us?", "Revised answer.")]
+    assert "PREVIOUS ANSWER" in captured["prompt"]
+    assert "be more specific" in captured["prompt"]
 
 
 def test_conftest_blocks_real_text_api_call():

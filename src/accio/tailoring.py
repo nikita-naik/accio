@@ -226,6 +226,96 @@ def _default_answers_api_call(system: str, prompt: str) -> object:
     )
 
 
+def revise_resume(
+    posting: JobPosting,
+    resume_archive: str,
+    previous_resume: str,
+    feedback: str,
+    api_call: Callable[[str, str], object] | None = None,
+) -> str:
+    prompt = (
+        f"Revise this resume for the same role ({posting.title} at {posting.company}) "
+        f"based on this feedback: {feedback!r}\n\n"
+        f"Previous draft:\n{previous_resume}\n\n"
+        f"Draw only on real facts from this archive -- do not invent achievements. "
+        f"{ANTI_FABRICATION_INSTRUCTION}\n\n"
+        f"Resume archive:\n{resume_archive}"
+    )
+    response = (api_call or _default_text_api_call)(
+        "You write tailored, honest, non-fabricated job application materials.",
+        prompt,
+    )
+    return _parse_text_response(response)
+
+
+def revise_cover_letter(
+    posting: JobPosting,
+    resume_archive: str,
+    answers_archive: str,
+    drafted_resume: str,
+    previous_cover_letter: str,
+    feedback: str,
+    api_call: Callable[[str, str], object] | None = None,
+) -> str:
+    prompt = (
+        f"Revise this cover letter for the same role ({posting.title} at {posting.company}) "
+        f"based on this feedback: {feedback!r}\n\n"
+        f"Previous draft:\n{previous_cover_letter}\n\n"
+        f"Keep it consistent with this resume (don't contradict it):\n{drafted_resume}\n\n"
+        f"Draw only on real facts from these archives -- do not invent achievements or "
+        f"motivations. {ANTI_FABRICATION_INSTRUCTION}\n\n"
+        f"Resume archive:\n{resume_archive}\n\n"
+        f"Application-answers archive:\n{answers_archive}"
+    )
+    response = (api_call or _default_text_api_call)(
+        "You write tailored, honest, non-fabricated job application materials.",
+        prompt,
+    )
+    return _parse_text_response(response)
+
+
+def revise_answers(
+    posting: JobPosting,
+    questions: list[ApplicationQuestion],
+    resume_archive: str,
+    answers_archive: str,
+    drafted_resume: str,
+    drafted_cover_letter: str,
+    previous_answers: list[tuple[str, str]],
+    feedback: str,
+    api_call: Callable[[str, str], object] | None = None,
+) -> list[tuple[str, str]]:
+    if not questions:
+        return []
+    question_lines = "\n".join(f"[{i}] {q.label}" for i, q in enumerate(questions))
+    previous_lines = "\n".join(f"- {label}: {answer}" for label, answer in previous_answers)
+    prompt = (
+        f"Revise the answers to this role's application questions based on this "
+        f"feedback: {feedback!r}\n\n"
+        f"Questions:\n{question_lines}\n\n"
+        f"Previous answers:\n{previous_lines}\n\n"
+        f"Role: {posting.title} at {posting.company} ({posting.department}, {posting.location})\n\n"
+        f"Stay consistent with these drafted materials:\n"
+        f"Resume:\n{drafted_resume}\n\nCover letter:\n{drafted_cover_letter}\n\n"
+        f"Draw only on real facts from these archives -- do not invent achievements. "
+        f"{ANTI_FABRICATION_INSTRUCTION}\n\n"
+        f"Resume archive:\n{resume_archive}\n\n"
+        f"Application-answers archive:\n{answers_archive}\n\n"
+        f"Call the application_answers tool exactly once, with one answer for every "
+        f"question above (by its index)."
+    )
+    response = (api_call or _default_answers_api_call)(
+        "You write tailored, honest, non-fabricated job application materials.",
+        prompt,
+    )
+    answers = parse_answer_judgments(response)
+    answer_by_index = {a["index"]: a["answer"] for a in answers}
+    return [
+        (question.label, answer_by_index.get(i, "[GAP: no answer returned]"))
+        for i, question in enumerate(questions)
+    ]
+
+
 def tailor_top_pick(
     top_pick: ScoredPosting,
     resume_archive_path: Path,
