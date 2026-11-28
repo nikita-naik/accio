@@ -223,6 +223,47 @@ def test_title_without_seniority_keyword_gets_neutral_not_penalized_delta():
     assert int(seniority_reason) == 0
 
 
+def test_director_title_in_unrelated_function_gets_no_seniority_bonus():
+    """'Director' must not be treated as the top of the seniority ladder --
+    a Director-titled role in a function totally unrelated to this user's
+    background (e.g. accounting) must not get a seniority bonus just for
+    the word 'Director', the same way a plain 'Solutions Architect' with no
+    ladder keyword gets a neutral delta rather than a bonus or penalty."""
+    targets = _targets()
+    today = date(2026, 11, 27)
+    posting = JobPosting(
+        source="greenhouse", company="Anthropic",
+        title="Director, Infrastructure Lease Accounting",
+        department="Finance", location="San Francisco, CA",
+        url="https://example.com/director-accounting", posted_date=date(2026, 11, 26),
+    )
+
+    scored = score_posting(posting, targets, today)
+    seniority_reason = scored.reasons[1].split(": ")[1]
+
+    assert int(seniority_reason) == 0
+
+
+def test_senior_director_still_gets_credit_for_senior_keyword():
+    """Removing 'director' from the ladder must not break titles that also
+    contain a real ladder keyword alongside it -- 'Senior Director' should
+    still score as 'senior' (delta 0 against the senior baseline), not drop
+    to neutral-via-no-match for an unrelated reason."""
+    targets = _targets()
+    today = date(2026, 11, 27)
+    posting = JobPosting(
+        source="greenhouse", company="Anthropic",
+        title="Senior Director, Solutions Architecture",
+        department="Solutions", location="London",
+        url="https://example.com/senior-director", posted_date=date(2026, 11, 26),
+    )
+
+    scored = score_posting(posting, targets, today)
+    seniority_reason = scored.reasons[1].split(": ")[1]
+
+    assert int(seniority_reason) == 0
+
+
 def test_short_target_list_entry_does_not_false_match_inside_longer_word():
     """A short target list entry like 'US' must not match as a substring
     inside an unrelated longer word like 'Austin'."""

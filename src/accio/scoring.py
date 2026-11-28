@@ -10,8 +10,15 @@ from accio.models import JobPosting
 SENIORITY_LADDER = [
     "associate", "analyst", "specialist",
     "senior", "lead",
-    "staff", "principal", "director",
+    "staff", "principal",
 ]
+# "director" is deliberately not on this ladder. It's a management-track
+# title, not a step above "principal" -- a Director role in a function
+# totally unrelated to this user's background (accounting, payroll,
+# compliance) would otherwise get the ladder's maximum seniority bonus
+# purely from the word "Director", regardless of relevance. Falling
+# through to the "no ladder keyword found" neutral-delta path (see
+# score_posting) is the correct treatment.
 
 # Positive: domains the user is pivoting toward. Negative: domains they're
 # moving away from (e.g. advertising, their current function). Tunable.
