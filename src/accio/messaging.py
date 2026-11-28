@@ -69,3 +69,97 @@ def _default_query_call(db_path: Path) -> list[tuple]:
         return cursor.fetchall()
     finally:
         connection.close()
+
+
+# Stop reasons meaning the model ended before producing a usable tool call.
+EARLY_STOP_REASONS = {"max_tokens", "refusal"}
+
+CLASSIFICATION_MODEL = "claude-sonnet-5-5"
+
+CLASSIFICATION_TOOL = {
+    "name": "classify_reply",
+    "strict": True,
+    "description": "Classify a reply to a job-application decision message.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "category": {
+                "type": "string",
+                "enum": ["approve", "reject", "edit", "backlog_reference", "ambiguous"],
+                "description": "Use 'backlog_reference' when the reply is clearly about something listed as being in the backlog, not about whatever is currently pending. Use 'ambiguous' whenever it isn't clearly one of the other four.",
+            },
+            "edit_target": {
+                "type": "string",
+                "enum": ["resume", "cover_letter", "answers", ""],
+                "description": "Which material the feedback is about, only when category is 'edit'; empty string otherwise.",
+            },
+            "feedback": {
+                "type": "string",
+                "description": "The specific feedback to apply, only when category is 'edit'; empty string otherwise.",
+            },
+            "backlog_index": {
+                "type": "integer",
+                "description": "0-based index into the backlog list named in the prompt, only when category is 'backlog_reference'; -1 otherwise.",
+            },
+        },
+        "required": ["category", "edit_target", "feedback", "backlog_index"],
+        "additionalProperties": False,
+    },
+}
+
+
+def build_classification_prompt(message_text: str, context: str) -> str:
+    return (
+        f"{context}\n\n"
+        f"The user just replied: {message_text!r}\n\n"
+        "Classify this reply. If a 'Backlog:' list is shown above and the reply is "
+        "clearly about one of those entries rather than whatever is pending, use "
+        "'backlog_reference' with that entry's index. Use 'ambiguous' whenever it "
+        "isn't clearly an approval, a rejection, specific editing feedback, or a "
+        "backlog reference -- never guess. Call the classify_reply tool exactly once."
+    )
+
+
+def parse_classification(response: object) -> dict:
+    stop_reason = getattr(response, "stop_reason", None)
+    if stop_reason in EARLY_STOP_REASONS:
+        raise ValueError(
+            f"Classification response ended early (stop_reason={stop_reason!r}); no usable tool call"
+        )
+    for block in response.content:
+        if getattr(block, "type", None) == "tool_use":
+            return block.input
+    raise ValueError(
+        f"No tool_use block found in classification response (stop_reason={stop_reason!r})"
+    )
+
+
+def classify_reply(
+    message_text: str,
+    context: str,
+    api_call: Callable[[str, str], object] | None = None,
+) -> dict:
+    prompt = build_classification_prompt(message_text, context)
+    response = (api_call or _default_classification_api_call)(
+        "You classify replies to job-application approval messages. Never guess when unsure.",
+        prompt,
+    )
+    return parse_classification(response)
+
+
+def _default_classification_api_call(system: str, prompt: str) -> object:
+    import anthropic
+
+    client = anthropic.Anthropic()
+    return client.messages.create(
+        model=CLASSIFICATION_MODEL,
+        # Adaptive thinking is on by default for this model and counts
+        # against max_tokens, so leave generous headroom for the tool call.
+        max_tokens=16000,
+        system=system,
+        messages=[{"role": "user", "content": prompt}],
+        tools=[CLASSIFICATION_TOOL],
+        # Forced tool_choice is rejected by this model with a 400, so use
+        # "auto" + a strict tool + an explicit prompt instruction.
+        tool_choice={"type": "auto"},
+    )

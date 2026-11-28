@@ -1,5 +1,14 @@
+import pytest
+
 import accio.messaging as messaging
-from accio.messaging import _applescript_string_literal, fetch_new_messages, send_imessage
+from accio.messaging import (
+    _applescript_string_literal,
+    build_classification_prompt,
+    classify_reply,
+    fetch_new_messages,
+    parse_classification,
+    send_imessage,
+)
 
 
 def test_applescript_string_literal_escapes_quotes_and_backslashes():
@@ -185,3 +194,73 @@ def test_default_query_call_opens_db_readonly_and_runs_expected_query(monkeypatc
     assert "is_from_me = 0" in sql
     assert "ORDER BY date ASC" in sql
     assert captured_calls[-1] == "closed"
+
+
+class _FakeToolUseBlock:
+    def __init__(self, input_data: dict):
+        self.type = "tool_use"
+        self.input = input_data
+
+
+class _FakeToolResponse:
+    def __init__(self, content: list, stop_reason: str = "tool_use"):
+        self.content = content
+        self.stop_reason = stop_reason
+
+
+def test_build_classification_prompt_includes_message_and_context():
+    prompt = build_classification_prompt("yes, looks good", "Pending: Solutions Architect at Anthropic")
+
+    assert "yes, looks good" in prompt
+    assert "Solutions Architect at Anthropic" in prompt
+
+
+def test_parse_classification_extracts_tool_use_input():
+    response = _FakeToolResponse(content=[
+        _FakeToolUseBlock({"category": "approve", "edit_target": "", "feedback": "", "backlog_index": -1})
+    ])
+
+    result = parse_classification(response)
+
+    assert result == {"category": "approve", "edit_target": "", "feedback": "", "backlog_index": -1}
+
+
+def test_parse_classification_raises_on_early_stop_reason():
+    response = _FakeToolResponse(content=[], stop_reason="max_tokens")
+
+    with pytest.raises(ValueError):
+        parse_classification(response)
+
+
+def test_classify_reply_returns_edit_with_target_and_feedback():
+    def fake_api_call(system, prompt):
+        return _FakeToolResponse(content=[
+            _FakeToolUseBlock({"category": "edit", "edit_target": "cover_letter", "feedback": "make it shorter", "backlog_index": -1})
+        ])
+
+    result = classify_reply("can you shorten the cover letter?", "Pending: Role at Co", api_call=fake_api_call)
+
+    assert result == {"category": "edit", "edit_target": "cover_letter", "feedback": "make it shorter", "backlog_index": -1}
+
+
+def test_classify_reply_returns_backlog_reference_with_index():
+    def fake_api_call(system, prompt):
+        return _FakeToolResponse(content=[
+            _FakeToolUseBlock({"category": "backlog_reference", "edit_target": "", "feedback": "", "backlog_index": 1})
+        ])
+
+    result = classify_reply(
+        "go ahead and submit the Palantir one from my backlog",
+        "Pending: Role at Co\nBacklog: [0] Role A at Co A, [1] Palantir Solutions Architect at Palantir",
+        api_call=fake_api_call,
+    )
+
+    assert result == {"category": "backlog_reference", "edit_target": "", "feedback": "", "backlog_index": 1}
+
+
+def test_classify_reply_raises_on_api_call_failure():
+    def failing_api_call(system, prompt):
+        raise RuntimeError("simulated failure")
+
+    with pytest.raises(RuntimeError):
+        classify_reply("yes", "Pending: Role at Co", api_call=failing_api_call)
