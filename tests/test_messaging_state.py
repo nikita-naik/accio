@@ -1,7 +1,12 @@
 # tests/test_messaging_state.py
+import json
 from datetime import date
 
+import pytest
+
+import accio.messaging_state as messaging_state_module
 from accio.messaging_state import (
+    ApprovedDecision,
     BacklogEntry,
     MessagingState,
     PendingDecision,
@@ -80,3 +85,69 @@ def test_save_and_load_state_round_trips_queued_backlog_requests(tmp_path):
     loaded = load_state(path)
 
     assert loaded == state
+
+
+def test_messaging_state_approved_defaults_to_empty_list():
+    state = MessagingState(pending=None, backlog=[], queued_offers=[], last_checked_at=None)
+
+    assert state.approved == []
+
+
+def test_save_and_load_state_round_trips_approved_decisions(tmp_path):
+    approved = ApprovedDecision(posting=_posting("Approved Role"), materials=_materials(), approved_at="2026-11-29T10:00:00+00:00")
+    state = MessagingState(pending=None, backlog=[], queued_offers=[], last_checked_at=None, approved=[approved])
+    path = tmp_path / "state.json"
+
+    save_state(state, path)
+    loaded = load_state(path)
+
+    assert loaded == state
+    assert loaded.approved[0].materials.question_answers == [("Why us?", "Because...")]
+
+
+def test_load_state_tolerates_state_file_without_approved_key(tmp_path):
+    path = tmp_path / "state.json"
+    save_state(MessagingState(pending=None, backlog=[], queued_offers=[], last_checked_at=None), path)
+    data = json.loads(path.read_text())
+    del data["approved"]
+    path.write_text(json.dumps(data))
+
+    assert load_state(path).approved == []
+
+
+def test_save_state_writes_a_temp_file_then_atomically_replaces_the_target(tmp_path, monkeypatch):
+    path = tmp_path / "state.json"
+    replaced = []
+    real_replace = messaging_state_module.os.replace
+
+    def spy_replace(src, dst):
+        replaced.append((str(src), str(dst)))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(messaging_state_module.os, "replace", spy_replace)
+
+    save_state(MessagingState(pending=None, backlog=[], queued_offers=[], last_checked_at=None), path)
+
+    assert len(replaced) == 1
+    src, dst = replaced[0]
+    assert dst == str(path)
+    assert src != str(path)
+    assert str(tmp_path) == str(messaging_state_module.Path(src).parent)  # same dir -> same filesystem
+    assert load_state(path).pending is None
+
+
+def test_save_state_leaves_existing_file_intact_and_no_temp_file_when_replace_fails(tmp_path, monkeypatch):
+    path = tmp_path / "state.json"
+    original = MessagingState(pending=None, backlog=[], queued_offers=[], last_checked_at="2026-11-29T09:00:00+00:00")
+    save_state(original, path)
+
+    def failing_replace(src, dst):
+        raise OSError("simulated crash before the rename")
+
+    monkeypatch.setattr(messaging_state_module.os, "replace", failing_replace)
+
+    with pytest.raises(OSError):
+        save_state(MessagingState(pending=None, backlog=[], queued_offers=[], last_checked_at="2026-11-30T09:00:00+00:00"), path)
+
+    assert load_state(path) == original
+    assert [p.name for p in tmp_path.iterdir()] == ["state.json"]

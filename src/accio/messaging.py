@@ -6,13 +6,14 @@ import os
 import sqlite3
 import subprocess
 import sys
-from datetime import datetime, timedelta
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
 from accio.messaging_state import (
+    ApprovedDecision,
     BacklogEntry,
-    MessagingState,
     PendingDecision,
     QueuedBacklogRequest,
     load_state,
@@ -32,8 +33,33 @@ from accio.tailoring import (
 logger = logging.getLogger(__name__)
 
 # Mac absolute time epoch: chat.db's `date` column (macOS 10.13+) stores
-# nanoseconds since this instant.
-_MAC_EPOCH = datetime(2001, 1, 1)
+# nanoseconds since this instant, 2001-01-01 00:00:00 UTC.
+_MAC_EPOCH = datetime(2001, 1, 1, tzinfo=timezone.utc)
+
+
+def _parse_utc(timestamp: str) -> datetime:
+    """Parse an ISO timestamp as an aware UTC datetime.
+
+    Every timestamp this module persists or compares (`since`,
+    `last_checked_at`, `sent_at`, chat.db message dates) lives in the UTC
+    frame. A naive value (e.g. from a pre-fix state file) is taken as UTC.
+    """
+    parsed = datetime.fromisoformat(timestamp)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _utc_iso(timestamp: str | None) -> str:
+    """Normalize an injected `now` (or the real clock, when None) to aware UTC ISO."""
+    if timestamp is None:
+        return datetime.now(timezone.utc).isoformat()
+    return _parse_utc(timestamp).isoformat()
+
+
+def _latest_timestamp(*timestamps: str | None) -> str | None:
+    present = [_parse_utc(t) for t in timestamps if t is not None]
+    return max(present).isoformat() if present else None
 
 
 def _applescript_string_literal(text: str) -> str:
@@ -64,33 +90,98 @@ def _default_send_call(text: str, recipient: str) -> None:
 
 def fetch_new_messages(
     since: str,
+    recipient: str,
     db_path: Path | None = None,
-    query_call: Callable[[Path], list[tuple]] | None = None,
+    query_call: Callable[[Path, str], list[tuple]] | None = None,
 ) -> list[dict]:
+    """Incoming 1:1 messages from `recipient` strictly newer than `since`.
+
+    Rows are (text, attributedBody, date). Dates are returned as aware UTC
+    ISO strings. Rows with no readable text are skipped (and counted in a
+    warning) rather than passed on as an empty reply.
+    """
     db_path = db_path or Path.home() / "Library" / "Messages" / "chat.db"
-    rows = (query_call or _default_query_call)(db_path)
-    since_dt = datetime.fromisoformat(since)
+    rows = (query_call or _default_query_call)(db_path, recipient)
+    since_dt = _parse_utc(since)
 
     messages = []
-    for text, mac_time_ns in rows:
+    skipped = 0
+    for text, attributed_body, mac_time_ns in rows:
         message_dt = _MAC_EPOCH + timedelta(seconds=mac_time_ns / 1_000_000_000)
         if message_dt <= since_dt:
             continue
-        messages.append({"text": text or "", "date": message_dt.isoformat()})
+        body = text or _decode_attributed_body(attributed_body)
+        if not body:
+            skipped += 1
+            continue
+        messages.append({"text": body, "date": message_dt.isoformat()})
+    if skipped:
+        logger.warning(
+            "Skipped %d new incoming message(s) with no readable text "
+            "(empty `text` and no decodable `attributedBody`).", skipped,
+        )
     return messages
 
 
-def _default_query_call(db_path: Path) -> list[tuple]:
-    # NOTE: only the plain-text `text` column is read here. Some messages
-    # (rich formatting, certain iOS/macOS versions) store their body only in
-    # the binary NSKeyedArchiver-encoded `attributedBody` column instead.
-    # Decoding that blob is fragile and out of scope; such rows fall back to
-    # an empty string via the `text or ""` handling in fetch_new_messages.
+def _decode_attributed_body(blob: bytes | None) -> str | None:
+    """Best-effort extraction of the plain string from chat.db's `attributedBody`.
+
+    On modern macOS a reply's `text` column is often NULL and the body lives
+    only in this typedstream-archived NSAttributedString. Its string payload
+    follows the `NSString` class marker, then a `+` type byte and a length
+    (one byte, or 0x81 + 2-byte / 0x82 + 4-byte little-endian), then UTF-8.
+    Returns None on anything that doesn't match that shape -- never a guess.
+    """
+    if not blob:
+        return None
+    data = bytes(blob)
+    marker = data.find(b"NSString")
+    if marker == -1:
+        return None
+    start = marker + len(b"NSString")
+    plus = data.find(b"+", start, start + 8)
+    if plus == -1:
+        return None
+    pos = plus + 1
+    if pos >= len(data):
+        return None
+    length = data[pos]
+    pos += 1
+    if length in (0x81, 0x82):
+        width = 2 if length == 0x81 else 4
+        if pos + width > len(data):
+            return None
+        length = int.from_bytes(data[pos:pos + width], "little")
+        pos += width
+    if pos + length > len(data):
+        return None
+    try:
+        decoded = data[pos:pos + length].decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return decoded or None
+
+
+# Only inbound messages from the recipient's handle, in a 1:1 conversation
+# (chat.style 45; 43 is a group chat) -- never a wrong number, spam, or a
+# group thread the recipient happens to be in.
+_INCOMING_MESSAGES_SQL = """
+SELECT message.text, message.attributedBody, message.date
+FROM message
+JOIN handle ON handle.ROWID = message.handle_id
+JOIN chat_message_join ON chat_message_join.message_id = message.ROWID
+JOIN chat ON chat.ROWID = chat_message_join.chat_id
+WHERE message.is_from_me = 0
+  AND chat.style = 45
+  AND LOWER(handle.id) = LOWER(?)
+ORDER BY message.date ASC
+"""
+
+
+def _default_query_call(db_path: Path, recipient: str) -> list[tuple]:
     connection = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
-        cursor = connection.execute(
-            "SELECT text, date FROM message WHERE is_from_me = 0 ORDER BY date ASC"
-        )
+        cursor = connection.execute(_INCOMING_MESSAGES_SQL, (recipient,))
         return cursor.fetchall()
     finally:
         connection.close()
@@ -110,8 +201,8 @@ CLASSIFICATION_TOOL = {
         "properties": {
             "category": {
                 "type": "string",
-                "enum": ["approve", "reject", "edit", "backlog_reference", "ambiguous"],
-                "description": "Use 'backlog_reference' when the reply is clearly about something listed as being in the backlog, not about whatever is currently pending. Use 'ambiguous' whenever it isn't clearly one of the other four.",
+                "enum": ["approve", "reject", "edit", "backlog_reference", "hold", "ambiguous"],
+                "description": "Use 'backlog_reference' when the reply is clearly about something listed as being in the backlog, not about whatever is currently pending. Use 'hold' only when the pending item is a backlog offer (the user was asked to submit it today or hold it in the backlog) and the reply clearly asks to hold/keep it for later; never otherwise. Use 'ambiguous' whenever it isn't clearly one of the others.",
             },
             "edit_target": {
                 "type": "string",
@@ -133,15 +224,29 @@ CLASSIFICATION_TOOL = {
 }
 
 
+# Emitted by _build_reply_context when the pending decision is a backlog
+# offer -- the only kind of decision where "hold it" is a valid answer.
+_HOLD_OPTION_CONTEXT_LINE = "Offered as a choice: submit it today, or hold it in the backlog for later."
+
+
 def build_classification_prompt(message_text: str, context: str) -> str:
+    if _HOLD_OPTION_CONTEXT_LINE in context:
+        hold_instruction = (
+            "The pending item was offered as a choice between submitting it today and "
+            "holding it in the backlog. If the reply clearly asks to hold/keep/save it "
+            "for later, use 'hold'; a clear go-ahead to submit it is 'approve'. "
+        )
+    else:
+        hold_instruction = "No hold option was offered for the pending item, so never use 'hold'. "
     return (
         f"{context}\n\n"
         f"The user just replied: {message_text!r}\n\n"
         "Classify this reply. If a 'Backlog:' list is shown above and the reply is "
         "clearly about one of those entries rather than whatever is pending, use "
-        "'backlog_reference' with that entry's index. Use 'ambiguous' whenever it "
-        "isn't clearly an approval, a rejection, specific editing feedback, or a "
-        "backlog reference -- never guess. Call the classify_reply tool exactly once."
+        f"'backlog_reference' with that entry's index. {hold_instruction}Use 'ambiguous' "
+        "whenever it isn't clearly an approval, a rejection, specific editing feedback, "
+        "a backlog reference, or (when offered) a hold -- never guess. Call the "
+        "classify_reply tool exactly once."
     )
 
 
@@ -249,6 +354,18 @@ def format_approval_confirmation(posting: JobPosting) -> str:
     return f"Got it -- {posting.title} at {posting.company} is marked approved and ready."
 
 
+def format_hold_confirmation(posting: JobPosting) -> str:
+    return f"Got it -- holding {posting.title} at {posting.company} in your backlog for later."
+
+
+def format_processing_failed_message() -> str:
+    return (
+        "Something went wrong while acting on your last reply, so I stopped partway -- "
+        "anything I already confirmed still stands. I won't re-read that reply; if "
+        "you're still waiting on something, reply again."
+    )
+
+
 def format_backlog_offer_message(scored: ScoredPosting, materials: TailoredMaterials) -> str:
     posting = scored.posting
     header = (
@@ -284,7 +401,6 @@ def run_send_step(
     send_call: Callable[[str, str], None] | None = None,
     now: str | None = None,
 ) -> None:
-    now = now or datetime.now().isoformat()
     state = load_state(state_path)
     if state.pending is not None:
         logger.warning(
@@ -307,19 +423,23 @@ def run_send_step(
 
     rest = ranked[1:]
     queued_offers = [s for s in rest if s.relevance_tier == "strong fit"]
-    remaining_pool = [s for s in rest if s.relevance_tier != "strong fit"]
+    # The reject cascade only ever offers "worth considering" postings --
+    # never "not a fit" or unjudged ones.
+    remaining_pool = [s for s in rest if s.relevance_tier == "worth considering"]
 
     message = format_decision_message(top_pick, materials) + format_backlog_footer(state.backlog)
     send_imessage(message, recipient, send_call)
+    # Stamped after the send (not before the minutes-long pipeline/tailoring
+    # run), so it is a tight lower bound on what can be a reply to it.
+    sent_at = _utc_iso(now)
 
-    new_state = MessagingState(
+    new_state = replace(
+        state,
         pending=PendingDecision(
             posting=top_pick.posting, materials=materials,
-            remaining_pool=remaining_pool, kind="top_pick", sent_at=now,
+            remaining_pool=remaining_pool, kind="top_pick", sent_at=sent_at,
         ),
-        backlog=state.backlog,
         queued_offers=queued_offers,
-        last_checked_at=state.last_checked_at,
     )
     save_state(new_state, state_path)
 
@@ -327,6 +447,8 @@ def run_send_step(
 def _build_reply_context(pending: PendingDecision | None, backlog: list[BacklogEntry]) -> str:
     if pending is not None:
         lines = [f"Pending: {pending.posting.title} at {pending.posting.company}"]
+        if pending.kind == "backlog_offer":
+            lines.append(_HOLD_OPTION_CONTEXT_LINE)
     else:
         lines = ["Nothing is currently pending."]
     if backlog:
@@ -354,13 +476,18 @@ def run_check_replies_step(
     send_call: Callable[[str, str], None] | None = None,
     now: str | None = None,
 ) -> None:
-    now = now or datetime.now().isoformat()
+    now = _utc_iso(now)
     state = load_state(state_path)
     if state.pending is None and not state.backlog:
         return
 
-    since = state.last_checked_at or (state.pending.sent_at if state.pending else "1970-01-01T00:00:00")
-    messages = fetch_new_messages(since, db_path=db_path, query_call=query_call)
+    # Never look further back than the current pending decision's own send
+    # time: a message older than that can't be a reply to it, even when
+    # last_checked_at is stale (e.g. never advanced while nothing was pending).
+    since = _latest_timestamp(
+        state.last_checked_at, state.pending.sent_at if state.pending else None,
+    ) or "1970-01-01T00:00:00+00:00"
+    messages = fetch_new_messages(since, recipient, db_path=db_path, query_call=query_call)
     if not messages:
         return
 
@@ -369,148 +496,150 @@ def run_check_replies_step(
     classification = classify_reply(latest["text"], context, api_call=classify_api_call)
     category = classification["category"]
 
-    if category == "backlog_reference":
-        index = classification["backlog_index"]
-        if 0 <= index < len(state.backlog):
+    # From here on this reply counts as processed. The advanced watermark is
+    # carried in `state` (every update below derives from it), and state is
+    # saved even if a later step raises -- so a downstream failure can never
+    # make the same reply get re-processed on the next poll. Each user
+    # decision is recorded in `state` before its acknowledgment is sent; a new
+    # pending decision is only recorded once the message presenting it is sent.
+    state = replace(state, last_checked_at=_latest_timestamp(now, latest["date"]))
+    try:
+        if category == "backlog_reference":
+            index = classification["backlog_index"]
+            if not 0 <= index < len(state.backlog):
+                # The index didn't resolve to a real entry -- treat as unrecognized.
+                category = "ambiguous"
+
+        if category == "backlog_reference":
             entry = state.backlog[index]
             if state.pending is not None:
-                send_imessage(
+                acknowledgment = (
                     f"Got it -- I'll come back to {entry.posting.title} at {entry.posting.company} "
-                    f"once we've sorted {state.pending.posting.title}.",
-                    recipient, send_call,
+                    f"once we've sorted {state.pending.posting.title}."
                 )
                 new_request = QueuedBacklogRequest(posting_url=entry.posting.url, requested_at=now)
-                save_state(
-                    MessagingState(
-                        pending=state.pending, backlog=state.backlog, queued_offers=state.queued_offers,
-                        last_checked_at=now,
-                        queued_backlog_requests=[*state.queued_backlog_requests, new_request],
-                    ),
-                    state_path,
-                )
-                return
-            new_backlog = [e for e in state.backlog if e.posting.url != entry.posting.url]
-            send_imessage(format_backlog_offer_message_from_entry(entry), recipient, send_call)
-            save_state(
-                MessagingState(
-                    pending=PendingDecision(posting=entry.posting, materials=entry.materials, remaining_pool=[], kind="backlog_offer", sent_at=now),
-                    backlog=new_backlog, queued_offers=state.queued_offers,
-                    last_checked_at=now, queued_backlog_requests=state.queued_backlog_requests,
-                ),
-                state_path,
-            )
-            return
-        # The index didn't resolve to a real entry -- treat as unrecognized.
-        category = "ambiguous"
-
-    if state.pending is None:
-        # Nothing actionable, and nothing pending to clarify about -- stay quiet.
-        save_state(
-            MessagingState(
-                pending=None, backlog=state.backlog, queued_offers=state.queued_offers,
-                last_checked_at=now, queued_backlog_requests=state.queued_backlog_requests,
-            ),
-            state_path,
-        )
-        return
-
-    pending = state.pending
-
-    if category == "approve":
-        send_imessage(format_approval_confirmation(pending.posting), recipient, send_call)
-        state = MessagingState(pending=None, backlog=state.backlog, queued_offers=state.queued_offers, last_checked_at=now, queued_backlog_requests=state.queued_backlog_requests)
-
-    elif category == "reject":
-        if pending.remaining_pool:
-            next_candidate, *rest_pool = pending.remaining_pool
-            materials = tailor_top_pick(next_candidate, resume_archive_path, answers_archive_path)
-            send_imessage(format_decision_message(next_candidate, materials) + format_backlog_footer(state.backlog), recipient, send_call)
-            state = MessagingState(
-                pending=PendingDecision(posting=next_candidate.posting, materials=materials, remaining_pool=rest_pool, kind="top_pick", sent_at=now),
-                backlog=state.backlog, queued_offers=state.queued_offers, last_checked_at=now,
-                queued_backlog_requests=state.queued_backlog_requests,
-            )
-        else:
-            send_imessage(format_pool_exhausted_message(), recipient, send_call)
-            state = MessagingState(pending=None, backlog=state.backlog, queued_offers=state.queued_offers, last_checked_at=now, queued_backlog_requests=state.queued_backlog_requests)
-
-    elif category == "edit" and classification["edit_target"] in ("resume", "cover_letter", "answers"):
-        posting = pending.posting
-        resume_archive = resume_archive_path.read_text()
-        answers_archive = answers_archive_path.read_text()
-        materials = pending.materials
-        feedback = classification["feedback"]
-        if classification["edit_target"] == "resume":
-            revised = revise_resume(posting, resume_archive, materials.resume_text, feedback, api_call=revise_resume_api_call)
-            materials = TailoredMaterials(resume_text=revised, cover_letter_text=materials.cover_letter_text, question_answers=materials.question_answers)
-            send_imessage(_format_materials(materials), recipient, send_call)
-        elif classification["edit_target"] == "cover_letter":
-            revised = revise_cover_letter(posting, resume_archive, answers_archive, materials.resume_text, materials.cover_letter_text, feedback, api_call=revise_cover_letter_api_call)
-            materials = TailoredMaterials(resume_text=materials.resume_text, cover_letter_text=revised, question_answers=materials.question_answers)
-            send_imessage(_format_materials(materials), recipient, send_call)
-        else:
-            from accio.applications import fetch_application_questions
-            questions = fetch_application_questions(posting)
-            if questions is None:
-                # None is a genuine fetch failure, not "zero questions" -- don't
-                # revise (that would wipe the drafted answers); keep them as-is.
-                send_imessage(format_answers_refetch_failed_message(), recipient, send_call)
+                state = replace(state, queued_backlog_requests=[*state.queued_backlog_requests, new_request])
+                send_imessage(acknowledgment, recipient, send_call)
             else:
-                revised = revise_answers(
-                    posting, questions, resume_archive, answers_archive,
-                    materials.resume_text, materials.cover_letter_text,
-                    materials.question_answers, feedback, api_call=revise_answers_api_call,
+                new_backlog = [e for e in state.backlog if e.posting.url != entry.posting.url]
+                send_imessage(format_backlog_offer_message_from_entry(entry), recipient, send_call)
+                state = replace(
+                    state,
+                    pending=PendingDecision(posting=entry.posting, materials=entry.materials, remaining_pool=[], kind="backlog_offer", sent_at=now),
+                    backlog=new_backlog,
                 )
-                materials = TailoredMaterials(resume_text=materials.resume_text, cover_letter_text=materials.cover_letter_text, question_answers=revised)
-                send_imessage(_format_materials(materials), recipient, send_call)
-        state = MessagingState(
-            pending=PendingDecision(posting=pending.posting, materials=materials, remaining_pool=pending.remaining_pool, kind=pending.kind, sent_at=pending.sent_at),
-            backlog=state.backlog, queued_offers=state.queued_offers, last_checked_at=now,
-            queued_backlog_requests=state.queued_backlog_requests,
-        )
 
-    else:
-        send_imessage(format_clarification_message(), recipient, send_call)
-        state = MessagingState(pending=state.pending, backlog=state.backlog, queued_offers=state.queued_offers, last_checked_at=now, queued_backlog_requests=state.queued_backlog_requests)
+        elif state.pending is not None:
+            pending = state.pending
 
-    # Queued backlog requests (explicit, user-initiated) take priority over
-    # queued_offers (same-day strong-fit postings the user never asked about).
-    if state.pending is None and state.queued_backlog_requests:
-        remaining_requests = list(state.queued_backlog_requests)
-        promoted = None
-        while remaining_requests and promoted is None:
-            next_request = remaining_requests.pop(0)
-            # A request whose entry vanished from the backlog since it was
-            # made is stale -- drop it and try the next one.
-            promoted = next((e for e in state.backlog if e.posting.url == next_request.posting_url), None)
-        if promoted is not None:
-            new_backlog = [e for e in state.backlog if e.posting.url != promoted.posting.url]
-            send_imessage(format_backlog_offer_message_from_entry(promoted), recipient, send_call)
-            state = MessagingState(
-                pending=PendingDecision(posting=promoted.posting, materials=promoted.materials, remaining_pool=[], kind="backlog_offer", sent_at=now),
-                backlog=new_backlog, queued_offers=state.queued_offers,
-                last_checked_at=now, queued_backlog_requests=remaining_requests,
-            )
-        else:
-            # Every queued request was stale -- fall through to queued_offers below.
-            state = MessagingState(
-                pending=state.pending, backlog=state.backlog, queued_offers=state.queued_offers,
-                last_checked_at=now, queued_backlog_requests=[],
-            )
+            if category == "hold" and pending.kind != "backlog_offer":
+                # Only a backlog offer was ever offered a hold option -- never guess.
+                category = "ambiguous"
 
-    if state.pending is None and state.queued_offers:
-        next_offer, *rest = state.queued_offers
-        offer_materials = tailor_top_pick(
-            next_offer, resume_archive_path, answers_archive_path,
-            resume_api_call=promote_resume_api_call, cover_letter_api_call=promote_cover_letter_api_call,
-            answers_api_call=promote_answers_api_call,
-        )
-        send_imessage(format_backlog_offer_message(next_offer, offer_materials), recipient, send_call)
-        state = MessagingState(
-            pending=PendingDecision(posting=next_offer.posting, materials=offer_materials, remaining_pool=[], kind="backlog_offer", sent_at=now),
-            backlog=state.backlog, queued_offers=rest, last_checked_at=now,
-            queued_backlog_requests=state.queued_backlog_requests,
-        )
+            if category == "approve":
+                approval = ApprovedDecision(posting=pending.posting, materials=pending.materials, approved_at=now)
+                state = replace(state, pending=None, approved=[*state.approved, approval])
+                send_imessage(format_approval_confirmation(pending.posting), recipient, send_call)
+
+            elif category == "hold":
+                held = BacklogEntry(posting=pending.posting, materials=pending.materials, added_at=now)
+                backlog = [e for e in state.backlog if e.posting.url != held.posting.url]
+                state = replace(state, pending=None, backlog=[*backlog, held])
+                send_imessage(format_hold_confirmation(pending.posting), recipient, send_call)
+
+            elif category == "reject":
+                if pending.remaining_pool:
+                    next_candidate, *rest_pool = pending.remaining_pool
+                    materials = tailor_top_pick(next_candidate, resume_archive_path, answers_archive_path)
+                    send_imessage(format_decision_message(next_candidate, materials) + format_backlog_footer(state.backlog), recipient, send_call)
+                    state = replace(
+                        state,
+                        pending=PendingDecision(posting=next_candidate.posting, materials=materials, remaining_pool=rest_pool, kind="top_pick", sent_at=now),
+                    )
+                else:
+                    state = replace(state, pending=None)
+                    send_imessage(format_pool_exhausted_message(), recipient, send_call)
+
+            elif category == "edit" and classification["edit_target"] in ("resume", "cover_letter", "answers"):
+                posting = pending.posting
+                resume_archive = resume_archive_path.read_text()
+                answers_archive = answers_archive_path.read_text()
+                materials = pending.materials
+                feedback = classification["feedback"]
+                if classification["edit_target"] == "resume":
+                    revised = revise_resume(posting, resume_archive, materials.resume_text, feedback, api_call=revise_resume_api_call)
+                    materials = TailoredMaterials(resume_text=revised, cover_letter_text=materials.cover_letter_text, question_answers=materials.question_answers)
+                    send_imessage(_format_materials(materials), recipient, send_call)
+                elif classification["edit_target"] == "cover_letter":
+                    revised = revise_cover_letter(posting, resume_archive, answers_archive, materials.resume_text, materials.cover_letter_text, feedback, api_call=revise_cover_letter_api_call)
+                    materials = TailoredMaterials(resume_text=materials.resume_text, cover_letter_text=revised, question_answers=materials.question_answers)
+                    send_imessage(_format_materials(materials), recipient, send_call)
+                else:
+                    from accio.applications import fetch_application_questions
+                    questions = fetch_application_questions(posting)
+                    if questions is None:
+                        # None is a genuine fetch failure, not "zero questions" -- don't
+                        # revise (that would wipe the drafted answers); keep them as-is.
+                        send_imessage(format_answers_refetch_failed_message(), recipient, send_call)
+                    else:
+                        revised = revise_answers(
+                            posting, questions, resume_archive, answers_archive,
+                            materials.resume_text, materials.cover_letter_text,
+                            materials.question_answers, feedback, api_call=revise_answers_api_call,
+                        )
+                        materials = TailoredMaterials(resume_text=materials.resume_text, cover_letter_text=materials.cover_letter_text, question_answers=revised)
+                        send_imessage(_format_materials(materials), recipient, send_call)
+                state = replace(state, pending=replace(pending, materials=materials))
+
+            else:
+                send_imessage(format_clarification_message(), recipient, send_call)
+
+            # Queued backlog requests (explicit, user-initiated) take priority over
+            # queued_offers (same-day strong-fit postings the user never asked about).
+            if state.pending is None and state.queued_backlog_requests:
+                remaining_requests = list(state.queued_backlog_requests)
+                promoted = None
+                while remaining_requests and promoted is None:
+                    next_request = remaining_requests.pop(0)
+                    # A request whose entry vanished from the backlog since it was
+                    # made is stale -- drop it and try the next one.
+                    promoted = next((e for e in state.backlog if e.posting.url == next_request.posting_url), None)
+                if promoted is not None:
+                    new_backlog = [e for e in state.backlog if e.posting.url != promoted.posting.url]
+                    send_imessage(format_backlog_offer_message_from_entry(promoted), recipient, send_call)
+                    state = replace(
+                        state,
+                        pending=PendingDecision(posting=promoted.posting, materials=promoted.materials, remaining_pool=[], kind="backlog_offer", sent_at=now),
+                        backlog=new_backlog, queued_backlog_requests=remaining_requests,
+                    )
+                else:
+                    # Every queued request was stale -- fall through to queued_offers below.
+                    state = replace(state, queued_backlog_requests=[])
+
+            if state.pending is None and state.queued_offers:
+                next_offer, *rest = state.queued_offers
+                offer_materials = tailor_top_pick(
+                    next_offer, resume_archive_path, answers_archive_path,
+                    resume_api_call=promote_resume_api_call, cover_letter_api_call=promote_cover_letter_api_call,
+                    answers_api_call=promote_answers_api_call,
+                )
+                send_imessage(format_backlog_offer_message(next_offer, offer_materials), recipient, send_call)
+                state = replace(
+                    state,
+                    pending=PendingDecision(posting=next_offer.posting, materials=offer_materials, remaining_pool=[], kind="backlog_offer", sent_at=now),
+                    queued_offers=rest,
+                )
+
+        # else: nothing pending and nothing actionable -- stay quiet (but still
+        # save below, so the watermark moves past this message).
+    except Exception:
+        logger.exception("Failed while acting on a reply; saving state with the watermark advanced.")
+        try:
+            send_imessage(format_processing_failed_message(), recipient, send_call)
+        except Exception:
+            logger.exception("Could not send the failure notice either.")
+        save_state(state, state_path)
+        raise
 
     save_state(state, state_path)
 

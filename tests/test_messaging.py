@@ -141,35 +141,115 @@ def test_default_send_call_invokes_osascript_with_script_containing_recipient_an
 
 
 def test_fetch_new_messages_converts_rows_to_dicts(tmp_path):
-    # Mac absolute time: nanoseconds since 2001-01-01T00:00:00. This value
-    # corresponds to 2026-11-29T09:05:00 -- computed as
+    # Mac absolute time: nanoseconds since 2001-01-01T00:00:00 UTC. This value
+    # corresponds to 2026-11-29T09:05:00 UTC -- computed as
     # int((datetime(2026, 11, 29, 9, 5, 0) - datetime(2001, 1, 1)).total_seconds() * 1e9)
-    fake_rows = [("yes, looks good", 817635900000000000)]
+    fake_rows = [("yes, looks good", None, 817635900000000000)]
 
-    def fake_query_call(db_path):
+    def fake_query_call(db_path, recipient):
         return fake_rows
 
     messages = fetch_new_messages(
-        since="2026-11-29T00:00:00", query_call=fake_query_call, db_path=tmp_path / "chat.db"
+        since="2026-11-29T00:00:00+00:00", recipient="user@example.com",
+        query_call=fake_query_call, db_path=tmp_path / "chat.db",
     )
 
-    assert messages == [{"text": "yes, looks good", "date": "2026-11-29T09:05:00"}]
+    assert messages == [{"text": "yes, looks good", "date": "2026-11-29T09:05:00+00:00"}]
 
 
-def test_fetch_new_messages_handles_empty_text():
-    def fake_query_call(db_path):
-        return [(None, 817635900000000000)]
+def test_fetch_new_messages_passes_recipient_to_query_call():
+    seen = []
 
+    def fake_query_call(db_path, recipient):
+        seen.append(recipient)
+        return []
+
+    fetch_new_messages(
+        since="2026-11-29T00:00:00+00:00", recipient="user@example.com",
+        query_call=fake_query_call, db_path="unused",
+    )
+
+    assert seen == ["user@example.com"]
+
+
+def test_fetch_new_messages_treats_naive_since_as_utc():
+    # A naive `since` (e.g. a pre-fix state file) is interpreted as UTC, the
+    # same frame chat.db's timestamps decode to -- never as local wall time.
     messages = fetch_new_messages(
-        since="2026-11-29T00:00:00", query_call=fake_query_call, db_path="unused"
+        since="2026-11-29T09:04:59", recipient="user@example.com",
+        query_call=lambda db_path, recipient: [("hi", None, 817635900000000000)], db_path="unused",
     )
 
-    assert messages == [{"text": "", "date": "2026-11-29T09:05:00"}]
+    assert messages == [{"text": "hi", "date": "2026-11-29T09:05:00+00:00"}]
+
+
+def test_fetch_new_messages_compares_non_utc_offsets_correctly():
+    # 10:04:59+01:00 is 09:04:59 UTC, one second before the 09:05:00 UTC message.
+    messages = fetch_new_messages(
+        since="2026-11-29T10:04:59+01:00", recipient="user@example.com",
+        query_call=lambda db_path, recipient: [("hi", None, 817635900000000000)], db_path="unused",
+    )
+
+    assert [m["text"] for m in messages] == ["hi"]
+
+
+def test_fetch_new_messages_skips_rows_with_no_text_and_logs_a_warning(caplog):
+    def fake_query_call(db_path, recipient):
+        return [
+            ("first", None, 817635900000000000),
+            (None, None, 817635901000000000),  # attributedBody-only row, undecodable
+            ("", None, 817635902000000000),
+        ]
+
+    with caplog.at_level(logging.WARNING):
+        messages = fetch_new_messages(
+            since="2026-11-29T00:00:00+00:00", recipient="user@example.com",
+            query_call=fake_query_call, db_path="unused",
+        )
+
+    assert messages == [{"text": "first", "date": "2026-11-29T09:05:00+00:00"}]
+    assert any("2" in r.message and "skipped" in r.message.lower() for r in caplog.records)
+
+
+def _attributed_body_blob(text: str) -> bytes:
+    # Minimal shape of a typedstream-encoded NSAttributedString as stored in
+    # chat.db's attributedBody: ... NSString, class-info bytes, '+', length, UTF-8.
+    encoded = text.encode("utf-8")
+    if len(encoded) < 0x80:
+        length = bytes([len(encoded)])
+    else:
+        length = b"\x81" + len(encoded).to_bytes(2, "little")
+    return (
+        b"\x04\x0bstreamtyped\x81\xe8\x03\x84\x01@\x84\x84\x84\x12NSAttributedString\x00"
+        b"\x84\x84\x08NSObject\x00\x85\x92\x84\x84\x84\x08NSString\x01\x94\x84\x01+"
+        + length + encoded + b"\x86\x84\x02iI\x01"
+    )
+
+
+def test_fetch_new_messages_falls_back_to_attributed_body_when_text_is_null():
+    messages = fetch_new_messages(
+        since="2026-11-29T00:00:00+00:00", recipient="user@example.com",
+        query_call=lambda db_path, recipient: [(None, _attributed_body_blob("looks good ✅"), 817635900000000000)],
+        db_path="unused",
+    )
+
+    assert messages == [{"text": "looks good ✅", "date": "2026-11-29T09:05:00+00:00"}]
+
+
+def test_decode_attributed_body_handles_long_text_and_garbage():
+    long_text = "x" * 300
+    assert messaging._decode_attributed_body(_attributed_body_blob(long_text)) == long_text
+    assert messaging._decode_attributed_body(None) is None
+    assert messaging._decode_attributed_body(b"") is None
+    assert messaging._decode_attributed_body(b"no marker here") is None
+    assert messaging._decode_attributed_body(b"NSString\x01\x94\x84\x01+\x81") is None  # truncated length
+    assert messaging._decode_attributed_body(b"NSString\x01\x94\x84\x01+\x05ab") is None  # truncated body
 
 
 def test_fetch_new_messages_returns_empty_list_when_no_rows():
     messages = fetch_new_messages(
-        since="2026-11-29T00:00:00", query_call=lambda db_path: [], db_path="unused"
+        since="2026-11-29T00:00:00+00:00", recipient="user@example.com",
+        query_call=lambda db_path, recipient: [], db_path="unused",
     )
 
     assert messages == []
@@ -178,46 +258,46 @@ def test_fetch_new_messages_returns_empty_list_when_no_rows():
 def test_fetch_new_messages_filters_out_rows_at_or_before_since():
     # Row exactly at `since` and one before it should both be excluded;
     # only the strictly-newer row should be returned.
-    since_ns = 817635900000000000  # 2026-11-29T09:05:00
-    at_since_row = ("at since", since_ns)
-    before_since_row = ("before since", since_ns - 1_000_000_000)  # 1s earlier
-    after_since_row = ("after since", since_ns + 1_000_000_000)  # 1s later
+    since_ns = 817635900000000000  # 2026-11-29T09:05:00 UTC
+    at_since_row = ("at since", None, since_ns)
+    before_since_row = ("before since", None, since_ns - 1_000_000_000)  # 1s earlier
+    after_since_row = ("after since", None, since_ns + 1_000_000_000)  # 1s later
 
-    def fake_query_call(db_path):
+    def fake_query_call(db_path, recipient):
         return [before_since_row, at_since_row, after_since_row]
 
     messages = fetch_new_messages(
-        since="2026-11-29T09:05:00", query_call=fake_query_call, db_path="unused"
+        since="2026-11-29T09:05:00+00:00", recipient="user@example.com",
+        query_call=fake_query_call, db_path="unused",
     )
 
-    assert messages == [{"text": "after since", "date": "2026-11-29T09:05:01"}]
+    assert messages == [{"text": "after since", "date": "2026-11-29T09:05:01+00:00"}]
 
 
 def test_fetch_new_messages_defaults_to_chat_db_under_home_and_default_query_call(monkeypatch):
     captured = []
 
-    def fake_default_query_call(db_path):
-        captured.append(db_path)
+    def fake_default_query_call(db_path, recipient):
+        captured.append((db_path, recipient))
         return []
 
     monkeypatch.setattr(messaging, "_default_query_call", fake_default_query_call)
 
-    fetch_new_messages(since="2026-11-29T00:00:00")
+    fetch_new_messages(since="2026-11-29T00:00:00+00:00", recipient="user@example.com")
 
-    assert len(captured) == 1
-    assert captured[0] == messaging.Path.home() / "Library" / "Messages" / "chat.db"
+    assert captured == [(messaging.Path.home() / "Library" / "Messages" / "chat.db", "user@example.com")]
 
 
-def test_default_query_call_opens_db_readonly_and_runs_expected_query(monkeypatch, tmp_path):
+def test_default_query_call_opens_db_readonly_and_filters_to_recipient_1to1_chat(monkeypatch, tmp_path):
     captured_calls = []
 
     class FakeCursor:
         def fetchall(self):
-            return [("hi", 817635900000000000)]
+            return [("hi", None, 817635900000000000)]
 
     class FakeConnection:
-        def execute(self, sql):
-            captured_calls.append(sql)
+        def execute(self, sql, params=()):
+            captured_calls.append((sql, params))
             return FakeCursor()
 
         def close(self):
@@ -230,15 +310,56 @@ def test_default_query_call_opens_db_readonly_and_runs_expected_query(monkeypatc
     monkeypatch.setattr(messaging.sqlite3, "connect", fake_connect)
 
     db_path = tmp_path / "chat.db"
-    rows = _original_default_query_call(db_path)
+    rows = _original_default_query_call(db_path, "user@example.com")
 
-    assert rows == [("hi", 817635900000000000)]
+    assert rows == [("hi", None, 817635900000000000)]
     assert captured_calls[0] == (f"file:{db_path}?mode=ro", True)
-    sql = captured_calls[1]
+    sql, params = captured_calls[1]
     assert "FROM message" in sql
+    assert "attributedBody" in sql
     assert "is_from_me = 0" in sql
-    assert "ORDER BY date ASC" in sql
+    assert "JOIN handle" in sql
+    assert "JOIN chat_message_join" in sql
+    assert "JOIN chat " in sql
+    assert "chat.style = 45" in sql  # 45 = 1:1 conversation (43 = group)
+    assert "handle.id" in sql and "?" in sql
+    assert "user@example.com" not in sql  # bound as a parameter, never interpolated
+    assert params == ("user@example.com",)
+    assert "ORDER BY message.date ASC" in sql
     assert captured_calls[-1] == "closed"
+
+
+def test_default_query_call_sql_only_returns_inbound_1to1_messages_from_recipient(tmp_path):
+    # Runs the real SQL against a throwaway SQLite file holding the relevant
+    # slice of chat.db's schema (never the real ~/Library/Messages/chat.db).
+    import sqlite3
+
+    db_path = tmp_path / "fake_chat.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT);
+        CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, chat_identifier TEXT, style INTEGER);
+        CREATE TABLE message (ROWID INTEGER PRIMARY KEY, text TEXT, attributedBody BLOB,
+                              date INTEGER, is_from_me INTEGER, handle_id INTEGER);
+        CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);
+        INSERT INTO handle VALUES (1, 'User@Example.com'), (2, '+15550000000');
+        INSERT INTO chat VALUES (10, 'User@Example.com', 45), (11, 'chat123', 43), (12, '+15550000000', 45);
+        INSERT INTO message VALUES
+            (100, 'from user 1:1', NULL, 3, 0, 1),
+            (101, 'from user in group', NULL, 2, 0, 1),
+            (102, 'from stranger', NULL, 4, 0, 2),
+            (103, 'sent by accio', NULL, 5, 1, 1),
+            (104, 'earlier from user 1:1', NULL, 1, 0, 1);
+        INSERT INTO chat_message_join VALUES (10, 100), (11, 101), (12, 102), (10, 103), (10, 104);
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    rows = _original_default_query_call(db_path, "user@example.com")
+
+    assert rows == [("earlier from user 1:1", None, 1), ("from user 1:1", None, 3)]
 
 
 class _FakeToolUseBlock:
@@ -461,7 +582,7 @@ def test_run_send_step_sends_and_persists_pending_decision(tmp_path, monkeypatch
     state = load_state(state_path)
     assert state.pending.posting.title == "Top Pick"
     assert state.pending.kind == "top_pick"
-    assert state.pending.sent_at == "2026-11-29T09:00:00"
+    assert state.pending.sent_at == "2026-11-29T09:00:00+00:00"  # normalized to aware UTC
     assert [s.posting.title for s in state.pending.remaining_pool] == ["Second"]
     assert state.queued_offers == []
 
@@ -474,6 +595,9 @@ def test_run_send_step_separates_strong_fit_postings_into_queued_offers(tmp_path
             ScoredPosting(posting=_posting("Top Pick"), score=16.0, reasons=[], relevance_tier="strong fit"),
             ScoredPosting(posting=_posting("Another Strong Fit"), score=15.0, reasons=[], relevance_tier="strong fit"),
             ScoredPosting(posting=_posting("Worth Considering"), score=10.0, reasons=[], relevance_tier="worth considering"),
+            ScoredPosting(posting=_posting("Not A Fit"), score=9.0, reasons=[], relevance_tier="not a fit"),
+            ScoredPosting(posting=_posting("Also Worth Considering"), score=8.0, reasons=[], relevance_tier="worth considering"),
+            ScoredPosting(posting=_posting("Unjudged"), score=7.0, reasons=[], relevance_tier=None),
         ]
 
     monkeypatch.setattr(messaging_module, "run_pipeline", fake_run_pipeline)
@@ -487,7 +611,54 @@ def test_run_send_step_separates_strong_fit_postings_into_queued_offers(tmp_path
 
     state = load_state(state_path)
     assert [s.posting.title for s in state.queued_offers] == ["Another Strong Fit"]
-    assert [s.posting.title for s in state.pending.remaining_pool] == ["Worth Considering"]
+    # Only "worth considering" feeds the reject cascade -- "not a fit" and
+    # unjudged postings are never offered.
+    assert [s.posting.title for s in state.pending.remaining_pool] == ["Worth Considering", "Also Worth Considering"]
+
+
+def test_run_send_step_preserves_backlog_requests_and_approved_history(tmp_path, monkeypatch):
+    from accio.messaging_state import ApprovedDecision
+
+    state_path = tmp_path / "state.json"
+    approved = ApprovedDecision(posting=_posting("Old Approval"), materials=_materials(), approved_at="2026-11-28T10:00:00+00:00")
+    save_state(MessagingState(pending=None, backlog=[], queued_offers=[], last_checked_at=None, approved=[approved]), state_path)
+
+    monkeypatch.setattr(
+        messaging_module, "run_pipeline",
+        lambda *a, **k: [ScoredPosting(posting=_posting("Top Pick"), score=16.0, reasons=[], relevance_tier="strong fit")],
+    )
+    monkeypatch.setattr(messaging_module, "tailor_top_pick", lambda *a, **k: _materials())
+
+    messaging_module.run_send_step(
+        tmp_path / "targets.yaml", tmp_path / "log.csv", tmp_path / "profile.md",
+        tmp_path / "resume.md", tmp_path / "answers.md", state_path, "user@example.com",
+        send_call=lambda text, recipient: None, now="2026-11-29T09:00:00",
+    )
+
+    assert load_state(state_path).approved == [approved]
+
+
+def test_run_send_step_default_now_is_timezone_aware_utc(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+
+    state_path = tmp_path / "state.json"
+    monkeypatch.setattr(
+        messaging_module, "run_pipeline",
+        lambda *a, **k: [ScoredPosting(posting=_posting("Top Pick"), score=16.0, reasons=[], relevance_tier="strong fit")],
+    )
+    monkeypatch.setattr(messaging_module, "tailor_top_pick", lambda *a, **k: _materials())
+
+    before = datetime.now(timezone.utc)
+    messaging_module.run_send_step(
+        tmp_path / "targets.yaml", tmp_path / "log.csv", tmp_path / "profile.md",
+        tmp_path / "resume.md", tmp_path / "answers.md", state_path, "user@example.com",
+        send_call=lambda text, recipient: None,
+    )
+    after = datetime.now(timezone.utc)
+
+    sent_at = datetime.fromisoformat(load_state(state_path).pending.sent_at)
+    assert sent_at.utcoffset().total_seconds() == 0
+    assert before <= sent_at <= after
 
 
 def test_run_send_step_does_not_resend_when_a_decision_is_already_pending(tmp_path, monkeypatch, caplog):
@@ -527,7 +698,7 @@ def test_run_check_replies_step_exits_cleanly_when_no_new_messages(tmp_path, mon
 
     messaging_module.run_check_replies_step(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
-        query_call=lambda db_path: [],
+        query_call=lambda db_path, recipient: [],
         send_call=lambda text, recipient: (_ for _ in ()).throw(AssertionError("should not send")),
     )
 
@@ -540,7 +711,7 @@ def test_run_check_replies_step_exits_cleanly_when_nothing_pending(tmp_path):
 
     messaging_module.run_check_replies_step(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
-        query_call=lambda db_path: [("yes", 819233100000000000)],
+        query_call=lambda db_path, recipient: [("yes", None, 819233100000000000)],
         send_call=lambda text, recipient: (_ for _ in ()).throw(AssertionError("should not send")),
     )
 
@@ -562,7 +733,7 @@ def test_run_check_replies_step_approves_and_promotes_queued_offer(tmp_path, mon
 
     messaging_module.run_check_replies_step(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
-        query_call=lambda db_path: [("yes", 819319500000000000)],
+        query_call=lambda db_path, recipient: [("yes", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
         now="2026-11-29T10:00:00",
     )
@@ -590,7 +761,7 @@ def test_run_check_replies_step_rejects_and_pulls_next_candidate(tmp_path, monke
 
     messaging_module.run_check_replies_step(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
-        query_call=lambda db_path: [("no", 819319500000000000)],
+        query_call=lambda db_path, recipient: [("no", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
         now="2026-11-29T10:00:00",
     )
@@ -614,7 +785,7 @@ def test_run_check_replies_step_rejects_last_candidate_and_clears_pending(tmp_pa
 
     messaging_module.run_check_replies_step(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
-        query_call=lambda db_path: [("no", 819319500000000000)],
+        query_call=lambda db_path, recipient: [("no", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
         now="2026-11-29T10:00:00",
     )
@@ -639,7 +810,7 @@ def test_run_check_replies_step_edits_cover_letter_and_keeps_pending(tmp_path, m
 
     messaging_module.run_check_replies_step(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
-        query_call=lambda db_path: [("shorter please", 819319500000000000)],
+        query_call=lambda db_path, recipient: [("shorter please", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
         now="2026-11-29T10:00:00",
     )
@@ -663,7 +834,7 @@ def test_run_check_replies_step_sends_clarification_for_ambiguous_reply(tmp_path
 
     messaging_module.run_check_replies_step(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
-        query_call=lambda db_path: [("maybe?", 819319500000000000)],
+        query_call=lambda db_path, recipient: [("maybe?", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
         now="2026-11-29T10:00:00",
     )
@@ -690,7 +861,7 @@ def test_run_check_replies_step_treats_unrecognized_edit_target_as_ambiguous(tmp
 
     messaging_module.run_check_replies_step(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
-        query_call=lambda db_path: [("make it better", 819319500000000000)],
+        query_call=lambda db_path, recipient: [("make it better", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
         now="2026-11-29T10:00:00",
     )
@@ -716,7 +887,7 @@ def test_run_check_replies_step_queues_backlog_reference_while_pending(tmp_path,
 
     messaging_module.run_check_replies_step(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
-        query_call=lambda db_path: [("go ahead and submit the Palantir one", 819319500000000000)],
+        query_call=lambda db_path, recipient: [("go ahead and submit the Palantir one", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
         now="2026-11-29T10:00:00",
     )
@@ -748,7 +919,7 @@ def test_run_check_replies_step_promotes_queued_backlog_request_once_pending_cle
 
     messaging_module.run_check_replies_step(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
-        query_call=lambda db_path: [("yes", 819319500000000000)],
+        query_call=lambda db_path, recipient: [("yes", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
         now="2026-11-29T10:00:00",
     )
@@ -785,7 +956,7 @@ def test_run_check_replies_step_prioritizes_queued_backlog_request_over_queued_o
 
     messaging_module.run_check_replies_step(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
-        query_call=lambda db_path: [("yes", 819319500000000000)],
+        query_call=lambda db_path, recipient: [("yes", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
         now="2026-11-29T10:00:00",
     )
@@ -808,7 +979,7 @@ def test_run_check_replies_step_actions_backlog_reference_immediately_when_nothi
 
     messaging_module.run_check_replies_step(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
-        query_call=lambda db_path: [("submit the Palantir one", 819319500000000000)],
+        query_call=lambda db_path, recipient: [("submit the Palantir one", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
         now="2026-11-29T10:00:00",
     )
@@ -833,7 +1004,7 @@ def test_run_check_replies_step_treats_out_of_range_backlog_index_as_unrecognize
 
     messaging_module.run_check_replies_step(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
-        query_call=lambda db_path: [("something unclear", 819319500000000000)],
+        query_call=lambda db_path, recipient: [("something unclear", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
         now="2026-11-29T10:00:00",
     )
@@ -856,7 +1027,7 @@ def test_run_check_replies_step_stays_quiet_on_unrecognized_reply_when_nothing_p
 
     messaging_module.run_check_replies_step(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
-        query_call=lambda db_path: [("something unrelated", 819319500000000000)],
+        query_call=lambda db_path, recipient: [("something unrelated", None, 819319500000000000)],
         send_call=lambda text, recipient: (_ for _ in ()).throw(AssertionError("should not send anything")),
         now="2026-11-29T10:00:00",
     )
@@ -902,7 +1073,7 @@ def test_run_check_replies_step_passes_backlog_context_to_classifier(tmp_path, m
 
     messaging_module.run_check_replies_step(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
-        query_call=lambda db_path: [("older", 819319400000000000), ("latest", 819319500000000000)],
+        query_call=lambda db_path, recipient: [("older", None, 819319400000000000), ("latest", None, 819319500000000000)],
         send_call=lambda text, recipient: None,
         now="2026-11-29T10:00:00",
     )
@@ -927,7 +1098,7 @@ def test_run_check_replies_step_acts_on_the_indexed_backlog_entry_only(tmp_path,
 
     messaging_module.run_check_replies_step(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
-        query_call=lambda db_path: [("submit the second one", 819319500000000000)],
+        query_call=lambda db_path, recipient: [("submit the second one", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
         now="2026-11-29T10:00:00",
     )
@@ -962,7 +1133,7 @@ def test_run_check_replies_step_skips_stale_queued_request_and_promotes_next_val
 
     messaging_module.run_check_replies_step(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
-        query_call=lambda db_path: [("yes", 819319500000000000)],
+        query_call=lambda db_path, recipient: [("yes", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
         now="2026-11-29T10:00:00",
     )
@@ -996,7 +1167,7 @@ def test_run_check_replies_step_answers_edit_keeps_answers_when_questions_cannot
 
     messaging_module.run_check_replies_step(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
-        query_call=lambda db_path: [("make the answers punchier", 819319500000000000)],
+        query_call=lambda db_path, recipient: [("make the answers punchier", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
         now="2026-11-29T10:00:00",
     )
@@ -1032,7 +1203,7 @@ def test_run_check_replies_step_all_stale_queued_requests_fall_through_to_queued
 
     messaging_module.run_check_replies_step(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
-        query_call=lambda db_path: [("yes", 819319500000000000)],
+        query_call=lambda db_path, recipient: [("yes", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
         now="2026-11-29T10:00:00",
     )
@@ -1063,7 +1234,7 @@ def test_run_check_replies_step_promotes_queued_backlog_request_after_reject_exh
 
     messaging_module.run_check_replies_step(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
-        query_call=lambda db_path: [("no", 819319500000000000)],
+        query_call=lambda db_path, recipient: [("no", None, 819319500000000000)],
         send_call=lambda text, recipient: sends.append(text),
         now="2026-11-29T10:00:00",
     )
@@ -1159,3 +1330,406 @@ def test_main_dispatches_check_replies_action_with_recipient_and_default_paths(m
         Path("data/repository-application-answers.md"),
         "user@example.com",
     )
+
+
+# --- Final-review fixes: UTC watermarks, stale since, hold, approvals, failures ---
+
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+from accio.messaging_state import ApprovedDecision  # noqa: E402
+
+_MAC_EPOCH_UTC = datetime(2001, 1, 1, tzinfo=timezone.utc)
+
+
+def _mac_ns(dt: datetime) -> int:
+    """chat.db `date` value (ns since 2001-01-01 UTC) for an aware datetime."""
+    return ((dt - _MAC_EPOCH_UTC) // timedelta(microseconds=1)) * 1000
+
+
+def _classification(category, edit_target="", feedback="", backlog_index=-1):
+    return {"category": category, "edit_target": edit_target, "feedback": feedback, "backlog_index": backlog_index}
+
+
+@pytest.fixture
+def local_timezone(request):
+    """Run the test with the process's local timezone set to request.param."""
+    import os
+    import time
+
+    previous = os.environ.get("TZ")
+    os.environ["TZ"] = request.param
+    time.tzset()
+    try:
+        yield request.param
+    finally:
+        if previous is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = previous
+        time.tzset()
+
+
+@pytest.mark.parametrize("local_timezone", ["America/Los_Angeles", "Asia/Tokyo", "UTC"], indirect=True)
+def test_run_check_replies_step_real_clock_polls_never_reprocess_the_same_message(tmp_path, monkeypatch, local_timezone):
+    # Two consecutive polls with NO injected `now`: the first must process
+    # the reply exactly once, the second must see nothing new. With naive
+    # local-time watermarks vs. UTC chat.db timestamps, a machine west of UTC
+    # re-processes the same reply every poll, and one east of UTC misses it.
+    real_now = datetime.now(timezone.utc)
+    sent_at = (real_now - timedelta(minutes=10)).isoformat()
+    message_ns = _mac_ns(real_now - timedelta(minutes=5))
+
+    state_path = tmp_path / "state.json"
+    pending = PendingDecision(posting=_posting("Top Pick"), materials=_materials(), remaining_pool=[], kind="top_pick", sent_at=sent_at)
+    save_state(MessagingState(pending=pending, backlog=[], queued_offers=[], last_checked_at=sent_at), state_path)
+
+    classified = []
+    sends = []
+
+    def fake_classify(text, context, api_call=None):
+        classified.append(text)
+        return _classification("ambiguous")  # keeps pending, so poll 2 still looks
+
+    monkeypatch.setattr(messaging_module, "classify_reply", fake_classify)
+
+    for _ in range(2):
+        messaging_module.run_check_replies_step(
+            state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+            query_call=lambda db_path, recipient: [("hmm, not sure", None, message_ns)],
+            send_call=lambda text, recipient: sends.append(text),
+        )
+
+    assert classified == ["hmm, not sure"]
+    assert len(sends) == 1
+    watermark = datetime.fromisoformat(load_state(state_path).last_checked_at)
+    assert watermark.utcoffset().total_seconds() == 0  # persisted as aware UTC
+    # Never ahead of the real clock (east of UTC, a local-time watermark would
+    # sit hours in the future and swallow every reply until it caught up).
+    assert real_now - timedelta(minutes=5) <= watermark <= datetime.now(timezone.utc)
+
+    # A genuinely new reply right after is still seen on the next poll.
+    fresh_ns = _mac_ns(datetime.now(timezone.utc) + timedelta(seconds=1))
+    messaging_module.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=lambda db_path, recipient: [("hmm, not sure", None, message_ns), ("ok, approve", None, fresh_ns)],
+        send_call=lambda text, recipient: sends.append(text),
+    )
+    assert classified == ["hmm, not sure", "ok, approve"]
+
+
+def test_run_check_replies_step_since_is_never_older_than_current_pending_sent_at(tmp_path, monkeypatch):
+    # The user replied "thanks" to an earlier confirmation; nothing was
+    # pending so last_checked_at never advanced past it. A NEW decision was
+    # sent afterwards. That old "thanks" must not be read as a reply to it.
+    state_path = tmp_path / "state.json"
+    stale_last_checked = "2026-11-29T08:00:00+00:00"
+    pending_sent_at = "2026-11-29T10:00:00+00:00"
+    old_thanks_ns = _mac_ns(datetime(2026, 11, 29, 9, 0, tzinfo=timezone.utc))
+    pending = PendingDecision(posting=_posting("Brand New Pick"), materials=_materials(), remaining_pool=[], kind="top_pick", sent_at=pending_sent_at)
+    save_state(MessagingState(pending=pending, backlog=[], queued_offers=[], last_checked_at=stale_last_checked), state_path)
+
+    monkeypatch.setattr(
+        messaging_module, "classify_reply",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("the old message must not be classified")),
+    )
+
+    messaging_module.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=lambda db_path, recipient: [("thanks", None, old_thanks_ns)],
+        send_call=lambda text, recipient: (_ for _ in ()).throw(AssertionError("should not send")),
+        now="2026-11-29T10:30:00+00:00",
+    )
+
+    state = load_state(state_path)
+    assert state.pending == pending
+    assert state.approved == []
+
+
+def test_run_check_replies_step_watermark_covers_a_message_newer_than_now(tmp_path, monkeypatch):
+    # If the processed message is timestamped after `now` (it landed while
+    # this poll was running), the watermark must still move past it.
+    state_path = tmp_path / "state.json"
+    pending = PendingDecision(posting=_posting(), materials=_materials(), remaining_pool=[], kind="top_pick", sent_at="2026-11-29T09:00:00+00:00")
+    save_state(MessagingState(pending=pending, backlog=[], queued_offers=[], last_checked_at=None), state_path)
+    monkeypatch.setattr(messaging_module, "classify_reply", lambda *a, **k: _classification("ambiguous"))
+    message_dt = datetime(2026, 11, 29, 10, 0, 5, tzinfo=timezone.utc)
+
+    messaging_module.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=lambda db_path, recipient: [("?", None, _mac_ns(message_dt))],
+        send_call=lambda text, recipient: None,
+        now="2026-11-29T10:00:00+00:00",
+    )
+
+    assert datetime.fromisoformat(load_state(state_path).last_checked_at) == message_dt
+
+
+def test_run_check_replies_step_passes_recipient_to_query_call(tmp_path, monkeypatch):
+    state_path = tmp_path / "state.json"
+    pending = PendingDecision(posting=_posting(), materials=_materials(), remaining_pool=[], kind="top_pick", sent_at="2026-11-29T09:00:00+00:00")
+    save_state(MessagingState(pending=pending, backlog=[], queued_offers=[], last_checked_at=None), state_path)
+    seen = []
+
+    def fake_query_call(db_path, recipient):
+        seen.append(recipient)
+        return []
+
+    messaging_module.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=fake_query_call, send_call=lambda text, recipient: None,
+        now="2026-11-29T10:00:00+00:00",
+    )
+
+    assert seen == ["user@example.com"]
+
+
+def test_run_check_replies_step_skips_empty_text_row_and_classifies_the_real_reply(tmp_path, monkeypatch):
+    # An empty-text (attributedBody-only, undecodable) row timestamped AFTER a
+    # real reply must not displace it as "the latest message" -- and must
+    # never itself be sent to the classifier.
+    state_path = tmp_path / "state.json"
+    pending = PendingDecision(posting=_posting(), materials=_materials(), remaining_pool=[], kind="top_pick", sent_at="2026-11-29T09:00:00+00:00")
+    save_state(MessagingState(pending=pending, backlog=[], queued_offers=[], last_checked_at=None), state_path)
+    classified = []
+
+    def fake_classify(text, context, api_call=None):
+        classified.append(text)
+        return _classification("ambiguous")
+
+    monkeypatch.setattr(messaging_module, "classify_reply", fake_classify)
+    real_ns = _mac_ns(datetime(2026, 11, 29, 9, 30, tzinfo=timezone.utc))
+
+    messaging_module.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=lambda db_path, recipient: [("real reply", None, real_ns), (None, None, real_ns + 60_000_000_000)],
+        send_call=lambda text, recipient: None,
+        now="2026-11-29T10:00:00+00:00",
+    )
+
+    assert classified == ["real reply"]
+
+
+def test_classification_tool_includes_hold_category():
+    category = messaging.CLASSIFICATION_TOOL["input_schema"]["properties"]["category"]
+    assert category["enum"] == ["approve", "reject", "edit", "backlog_reference", "hold", "ambiguous"]
+    assert "'hold'" in category["description"]
+
+
+def test_build_reply_context_marks_hold_as_available_only_for_backlog_offers():
+    offer = PendingDecision(posting=_posting("Offer Role"), materials=_materials(), remaining_pool=[], kind="backlog_offer", sent_at="2026-11-29T09:00:00+00:00")
+    top_pick = replace(offer, kind="top_pick")
+
+    assert messaging_module._HOLD_OPTION_CONTEXT_LINE in messaging_module._build_reply_context(offer, [])
+    assert messaging_module._HOLD_OPTION_CONTEXT_LINE not in messaging_module._build_reply_context(top_pick, [])
+    assert messaging_module._HOLD_OPTION_CONTEXT_LINE not in messaging_module._build_reply_context(None, [])
+
+
+def test_build_classification_prompt_explains_hold_only_when_it_is_offered():
+    offer_context = f"Pending: Role at Co\n{messaging_module._HOLD_OPTION_CONTEXT_LINE}"
+    with_hold = build_classification_prompt("keep it for later", offer_context)
+    without_hold = build_classification_prompt("keep it for later", "Pending: Role at Co")
+
+    assert "use 'hold'" in with_hold.lower()
+    assert "never use 'hold'" not in with_hold.lower()
+    assert "never use 'hold'" in without_hold.lower()
+
+
+def test_classify_reply_returns_hold():
+    def fake_api_call(system, prompt):
+        return _FakeToolResponse(content=[_FakeToolUseBlock(_classification("hold", "resume", "x", 2))])
+
+    assert classify_reply("hold it", "Pending: Role at Co", api_call=fake_api_call) == _classification("hold")
+
+
+def test_run_check_replies_step_hold_on_backlog_offer_adds_to_backlog_and_promotes_next(tmp_path, monkeypatch):
+    state_path = tmp_path / "state.json"
+    offer = PendingDecision(
+        posting=replace(_posting("Offer Role"), url="https://example.com/offer"), materials=_materials(),
+        remaining_pool=[], kind="backlog_offer", sent_at="2026-11-29T09:00:00+00:00",
+    )
+    next_offer = ScoredPosting(posting=replace(_posting("Next Offer"), url="https://example.com/next"), score=15.0, reasons=[], relevance_tier="strong fit")
+    save_state(MessagingState(pending=offer, backlog=[], queued_offers=[next_offer], last_checked_at=None), state_path)
+
+    sends = []
+    monkeypatch.setattr(messaging_module, "classify_reply", lambda *a, **k: _classification("hold"))
+    monkeypatch.setattr(messaging_module, "tailor_top_pick", lambda *a, **k: _materials())
+
+    messaging_module.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=lambda db_path, recipient: [("hold it", None, 819319500000000000)],
+        send_call=lambda text, recipient: sends.append(text),
+        now="2026-11-29T10:00:00+00:00",
+    )
+
+    assert "Offer Role" in sends[0] and "backlog" in sends[0].lower()  # acknowledgment
+    assert "Next Offer" in sends[1]  # promotion check ran
+    state = load_state(state_path)
+    assert state.backlog == [BacklogEntry(posting=offer.posting, materials=offer.materials, added_at="2026-11-29T10:00:00+00:00")]
+    assert state.pending.posting.title == "Next Offer"
+    assert state.queued_offers == []
+    assert state.approved == []
+
+
+def test_run_check_replies_step_hold_with_nothing_else_queued_leaves_nothing_pending(tmp_path, monkeypatch):
+    state_path = tmp_path / "state.json"
+    offer = PendingDecision(posting=_posting("Offer Role"), materials=_materials(), remaining_pool=[], kind="backlog_offer", sent_at="2026-11-29T09:00:00+00:00")
+    save_state(MessagingState(pending=offer, backlog=[], queued_offers=[], last_checked_at=None), state_path)
+    sends = []
+    monkeypatch.setattr(messaging_module, "classify_reply", lambda *a, **k: _classification("hold"))
+
+    messaging_module.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=lambda db_path, recipient: [("hold", None, 819319500000000000)],
+        send_call=lambda text, recipient: sends.append(text),
+        now="2026-11-29T10:00:00+00:00",
+    )
+
+    assert len(sends) == 1
+    state = load_state(state_path)
+    assert state.pending is None
+    assert [e.posting.title for e in state.backlog] == ["Offer Role"]
+
+
+def test_run_check_replies_step_hold_on_top_pick_falls_through_to_clarification(tmp_path, monkeypatch):
+    # The daily top pick was never offered a hold option -- never guess.
+    state_path = tmp_path / "state.json"
+    pending = PendingDecision(posting=_posting("Top Pick"), materials=_materials(), remaining_pool=[], kind="top_pick", sent_at="2026-11-29T09:00:00+00:00")
+    queued = ScoredPosting(posting=_posting("Queued Role"), score=15.0, reasons=[], relevance_tier="strong fit")
+    save_state(MessagingState(pending=pending, backlog=[], queued_offers=[queued], last_checked_at=None), state_path)
+    sends = []
+    monkeypatch.setattr(messaging_module, "classify_reply", lambda *a, **k: _classification("hold"))
+
+    messaging_module.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=lambda db_path, recipient: [("hold", None, 819319500000000000)],
+        send_call=lambda text, recipient: sends.append(text),
+        now="2026-11-29T10:00:00+00:00",
+    )
+
+    assert len(sends) == 1 and "clarify" in sends[0].lower()
+    state = load_state(state_path)
+    assert state.pending == pending
+    assert state.backlog == []
+    assert [o.posting.title for o in state.queued_offers] == ["Queued Role"]
+
+
+@pytest.mark.parametrize("kind", ["top_pick", "backlog_offer"])
+def test_run_check_replies_step_approve_records_an_approved_decision(tmp_path, monkeypatch, kind):
+    state_path = tmp_path / "state.json"
+    materials = TailoredMaterials(resume_text="exact resume", cover_letter_text="exact letter", question_answers=[("Q", "A")])
+    pending = PendingDecision(posting=_posting("Approved Role"), materials=materials, remaining_pool=[], kind=kind, sent_at="2026-11-29T09:00:00+00:00")
+    earlier = ApprovedDecision(posting=_posting("Earlier"), materials=_materials(), approved_at="2026-11-28T10:00:00+00:00")
+    save_state(MessagingState(pending=pending, backlog=[], queued_offers=[], last_checked_at=None, approved=[earlier]), state_path)
+    monkeypatch.setattr(messaging_module, "classify_reply", lambda *a, **k: _classification("approve"))
+
+    messaging_module.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=lambda db_path, recipient: [("yes", None, 819319500000000000)],
+        send_call=lambda text, recipient: None,
+        now="2026-11-29T10:00:00+00:00",
+    )
+
+    state = load_state(state_path)  # read back from disk: survives the JSON round-trip
+    assert state.approved == [
+        earlier,
+        ApprovedDecision(posting=pending.posting, materials=materials, approved_at="2026-11-29T10:00:00+00:00"),
+    ]
+    assert state.pending is None
+
+
+def test_run_check_replies_step_promotion_failure_still_saves_watermark_and_notifies(tmp_path, monkeypatch):
+    # Approve -> confirmation sent -> promoting the queued offer calls
+    # tailor_top_pick, which blows up. The already-processed reply must not
+    # be re-processed next poll: state is saved with the watermark advanced
+    # and the approval kept, the user gets one failure notice, and the error
+    # still surfaces to the caller (launchd logs a non-zero exit).
+    state_path = tmp_path / "state.json"
+    pending = PendingDecision(posting=_posting("Top Pick"), materials=_materials(), remaining_pool=[], kind="top_pick", sent_at="2026-11-29T09:00:00+00:00")
+    queued = ScoredPosting(posting=_posting("Queued Role"), score=15.0, reasons=[], relevance_tier="strong fit")
+    save_state(MessagingState(pending=pending, backlog=[], queued_offers=[queued], last_checked_at="2026-11-29T09:00:00+00:00"), state_path)
+
+    sends = []
+    monkeypatch.setattr(messaging_module, "classify_reply", lambda *a, **k: _classification("approve"))
+
+    def failing_tailor(*args, **kwargs):
+        raise RuntimeError("tailoring API is down")
+
+    monkeypatch.setattr(messaging_module, "tailor_top_pick", failing_tailor)
+
+    with pytest.raises(RuntimeError, match="tailoring API is down"):
+        messaging_module.run_check_replies_step(
+            state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+            query_call=lambda db_path, recipient: [("yes", None, 819319500000000000)],
+            send_call=lambda text, recipient: sends.append(text),
+            now="2026-11-29T10:00:00+00:00",
+        )
+
+    assert "Top Pick" in sends[0]  # the approval confirmation went out first
+    assert len(sends) == 2 and "went wrong" in sends[1].lower()  # exactly one failure notice
+    state = load_state(state_path)
+    assert datetime.fromisoformat(state.last_checked_at) >= datetime(2026, 11, 29, 10, 0, tzinfo=timezone.utc)
+    assert [a.posting.title for a in state.approved] == ["Top Pick"]
+    assert state.pending is None
+    assert [o.posting.title for o in state.queued_offers] == ["Queued Role"]  # kept for a later retry
+
+    # And the next poll does not re-process that same "yes".
+    monkeypatch.setattr(
+        messaging_module, "classify_reply",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not re-classify")),
+    )
+    messaging_module.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=lambda db_path, recipient: [("yes", None, 819319500000000000)],
+        send_call=lambda text, recipient: sends.append(text),
+        now="2026-11-29T10:05:00+00:00",
+    )
+    assert len(sends) == 2
+
+
+def test_run_check_replies_step_reject_cascade_failure_keeps_pending_and_advances_watermark(tmp_path, monkeypatch):
+    state_path = tmp_path / "state.json"
+    next_candidate = ScoredPosting(posting=_posting("Next Candidate"), score=10.0, reasons=[], relevance_tier="worth considering")
+    pending = PendingDecision(posting=_posting("Top Pick"), materials=_materials(), remaining_pool=[next_candidate], kind="top_pick", sent_at="2026-11-29T09:00:00+00:00")
+    save_state(MessagingState(pending=pending, backlog=[], queued_offers=[], last_checked_at=None), state_path)
+    sends = []
+    monkeypatch.setattr(messaging_module, "classify_reply", lambda *a, **k: _classification("reject"))
+    monkeypatch.setattr(messaging_module, "tailor_top_pick", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+
+    with pytest.raises(RuntimeError, match="boom"):
+        messaging_module.run_check_replies_step(
+            state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+            query_call=lambda db_path, recipient: [("no", None, 819319500000000000)],
+            send_call=lambda text, recipient: sends.append(text),
+            now="2026-11-29T10:00:00+00:00",
+        )
+
+    assert len(sends) == 1 and "went wrong" in sends[0].lower()
+    state = load_state(state_path)
+    assert state.pending == pending  # nothing half-applied
+    assert state.last_checked_at is not None
+
+
+def test_run_check_replies_step_approval_is_recorded_even_if_confirmation_send_fails(tmp_path, monkeypatch):
+    # The user's "yes" is what matters: it is recorded before the (purely
+    # informational) confirmation send, so a Messages.app failure can't lose
+    # it -- and a failing failure-notice send never masks the original error.
+    state_path = tmp_path / "state.json"
+    pending = PendingDecision(posting=_posting("Top Pick"), materials=_materials(), remaining_pool=[], kind="top_pick", sent_at="2026-11-29T09:00:00+00:00")
+    save_state(MessagingState(pending=pending, backlog=[], queued_offers=[], last_checked_at=None), state_path)
+    monkeypatch.setattr(messaging_module, "classify_reply", lambda *a, **k: _classification("approve"))
+
+    def failing_send(text, recipient):
+        raise OSError("Messages.app unreachable")
+
+    with pytest.raises(OSError, match="unreachable"):
+        messaging_module.run_check_replies_step(
+            state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+            query_call=lambda db_path, recipient: [("yes", None, 819319500000000000)],
+            send_call=failing_send,
+            now="2026-11-29T10:00:00+00:00",
+        )
+
+    state = load_state(state_path)
+    assert state.last_checked_at is not None
+    assert state.pending is None
+    assert [a.posting.title for a in state.approved] == ["Top Pick"]
