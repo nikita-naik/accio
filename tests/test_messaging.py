@@ -1,8 +1,10 @@
+import logging
 from datetime import date
 
 import pytest
 
 import accio.messaging as messaging
+from accio import messaging as messaging_module
 from accio.messaging import (
     _applescript_string_literal,
     build_classification_prompt,
@@ -18,7 +20,7 @@ from accio.messaging import (
     parse_classification,
     send_imessage,
 )
-from accio.messaging_state import BacklogEntry
+from accio.messaging_state import BacklogEntry, MessagingState, PendingDecision, load_state, save_state
 from accio.models import JobPosting
 from accio.scoring import ScoredPosting
 from accio.tailoring import TailoredMaterials
@@ -409,3 +411,95 @@ def test_format_backlog_offer_message_from_entry_names_the_posting_and_includes_
 
     assert "Palantir Role" in message
     assert "resume" in message
+
+
+def test_run_send_step_sends_and_persists_pending_decision(tmp_path, monkeypatch):
+    state_path = tmp_path / "state.json"
+
+    def fake_run_pipeline(*args, **kwargs):
+        return [
+            ScoredPosting(posting=_posting("Top Pick"), score=16.0, reasons=["list match: +5.0"], relevance_tier="strong fit"),
+            ScoredPosting(posting=_posting("Second"), score=10.0, reasons=[], relevance_tier="worth considering"),
+        ]
+
+    def fake_tailor_top_pick(*args, **kwargs):
+        return _materials()
+
+    captured_sends = []
+
+    def fake_send_call(text, recipient):
+        captured_sends.append((text, recipient))
+
+    monkeypatch.setattr(messaging_module, "run_pipeline", fake_run_pipeline)
+    monkeypatch.setattr(messaging_module, "tailor_top_pick", fake_tailor_top_pick)
+
+    messaging_module.run_send_step(
+        tmp_path / "targets.yaml", tmp_path / "log.csv", tmp_path / "profile.md",
+        tmp_path / "resume.md", tmp_path / "answers.md", state_path, "user@example.com",
+        send_call=fake_send_call, now="2026-11-29T09:00:00",
+    )
+
+    assert len(captured_sends) == 1
+    assert "Top Pick" in captured_sends[0][0]
+    assert captured_sends[0][1] == "user@example.com"
+
+    state = load_state(state_path)
+    assert state.pending.posting.title == "Top Pick"
+    assert state.pending.kind == "top_pick"
+    assert state.pending.sent_at == "2026-11-29T09:00:00"
+    assert [s.posting.title for s in state.pending.remaining_pool] == ["Second"]
+    assert state.queued_offers == []
+
+
+def test_run_send_step_separates_strong_fit_postings_into_queued_offers(tmp_path, monkeypatch):
+    state_path = tmp_path / "state.json"
+
+    def fake_run_pipeline(*args, **kwargs):
+        return [
+            ScoredPosting(posting=_posting("Top Pick"), score=16.0, reasons=[], relevance_tier="strong fit"),
+            ScoredPosting(posting=_posting("Another Strong Fit"), score=15.0, reasons=[], relevance_tier="strong fit"),
+            ScoredPosting(posting=_posting("Worth Considering"), score=10.0, reasons=[], relevance_tier="worth considering"),
+        ]
+
+    monkeypatch.setattr(messaging_module, "run_pipeline", fake_run_pipeline)
+    monkeypatch.setattr(messaging_module, "tailor_top_pick", lambda *a, **k: _materials())
+
+    messaging_module.run_send_step(
+        tmp_path / "targets.yaml", tmp_path / "log.csv", tmp_path / "profile.md",
+        tmp_path / "resume.md", tmp_path / "answers.md", state_path, "user@example.com",
+        send_call=lambda text, recipient: None, now="2026-11-29T09:00:00",
+    )
+
+    state = load_state(state_path)
+    assert [s.posting.title for s in state.queued_offers] == ["Another Strong Fit"]
+    assert [s.posting.title for s in state.pending.remaining_pool] == ["Worth Considering"]
+
+
+def test_run_send_step_does_not_resend_when_a_decision_is_already_pending(tmp_path, monkeypatch, caplog):
+    state_path = tmp_path / "state.json"
+    existing_pending = PendingDecision(
+        posting=_posting("Already Pending"), materials=_materials(),
+        remaining_pool=[], kind="top_pick", sent_at="2026-11-28T09:00:00",
+    )
+    save_state(MessagingState(pending=existing_pending, backlog=[], queued_offers=[], last_checked_at=None), state_path)
+
+    called = {"run_pipeline": False}
+
+    def fake_run_pipeline(*args, **kwargs):
+        called["run_pipeline"] = True
+        return []
+
+    monkeypatch.setattr(messaging_module, "run_pipeline", fake_run_pipeline)
+
+    with caplog.at_level(logging.WARNING):
+        messaging_module.run_send_step(
+            tmp_path / "targets.yaml", tmp_path / "log.csv", tmp_path / "profile.md",
+            tmp_path / "resume.md", tmp_path / "answers.md", state_path, "user@example.com",
+            send_call=lambda text, recipient: (_ for _ in ()).throw(AssertionError("should not send")),
+        )
+
+    assert called["run_pipeline"] is False
+    assert any("pending" in record.message.lower() for record in caplog.records)
+
+    state = load_state(state_path)
+    assert state.pending.posting.title == "Already Pending"

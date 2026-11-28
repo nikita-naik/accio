@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import logging
 import sqlite3
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
-from accio.messaging_state import BacklogEntry
+from accio.messaging_state import BacklogEntry, MessagingState, PendingDecision, load_state, save_state
 from accio.models import JobPosting
+from accio.pipeline import run_pipeline
 from accio.scoring import ScoredPosting
-from accio.tailoring import TailoredMaterials
+from accio.tailoring import TailoredMaterials, tailor_top_pick
+
+logger = logging.getLogger(__name__)
 
 # Mac absolute time epoch: chat.db's `date` column (macOS 10.13+) stores
 # nanoseconds since this instant.
@@ -240,3 +244,58 @@ def format_backlog_offer_message_from_entry(entry: BacklogEntry) -> str:
         f"Submit this one, or hold it in your backlog a bit longer?"
     )
     return f"{header}\n\n{_format_materials(entry.materials)}"
+
+
+def run_send_step(
+    targets_path: Path,
+    log_path: Path,
+    profile_path: Path,
+    resume_archive_path: Path,
+    answers_archive_path: Path,
+    state_path: Path,
+    recipient: str,
+    relevance_api_call: Callable[[str, str], object] | None = None,
+    resume_api_call: Callable[[str, str], object] | None = None,
+    cover_letter_api_call: Callable[[str, str], object] | None = None,
+    answers_api_call: Callable[[str, str], object] | None = None,
+    send_call: Callable[[str, str], None] | None = None,
+    now: str | None = None,
+) -> None:
+    now = now or datetime.now().isoformat()
+    state = load_state(state_path)
+    if state.pending is not None:
+        logger.warning(
+            "A decision is already pending (%s at %s, sent %s) -- skipping today's send.",
+            state.pending.posting.title, state.pending.posting.company, state.pending.sent_at,
+        )
+        return
+
+    ranked = run_pipeline(targets_path, log_path, profile_path, relevance_api_call=relevance_api_call)
+    if not ranked:
+        send_imessage("No eligible postings today.", recipient, send_call)
+        return
+
+    top_pick = ranked[0]
+    materials = tailor_top_pick(
+        top_pick, resume_archive_path, answers_archive_path,
+        resume_api_call=resume_api_call, cover_letter_api_call=cover_letter_api_call,
+        answers_api_call=answers_api_call,
+    )
+
+    rest = ranked[1:]
+    queued_offers = [s for s in rest if s.relevance_tier == "strong fit"]
+    remaining_pool = [s for s in rest if s.relevance_tier != "strong fit"]
+
+    message = format_decision_message(top_pick, materials) + format_backlog_footer(state.backlog)
+    send_imessage(message, recipient, send_call)
+
+    new_state = MessagingState(
+        pending=PendingDecision(
+            posting=top_pick.posting, materials=materials,
+            remaining_pool=remaining_pool, kind="top_pick", sent_at=now,
+        ),
+        backlog=state.backlog,
+        queued_offers=queued_offers,
+        last_checked_at=state.last_checked_at,
+    )
+    save_state(new_state, state_path)
