@@ -966,6 +966,78 @@ def test_run_check_replies_step_skips_stale_queued_request_and_promotes_next_val
     assert state.backlog == []
 
 
+def test_run_check_replies_step_answers_edit_keeps_answers_when_questions_cannot_be_refetched(tmp_path, monkeypatch):
+    # None from fetch_application_questions is a genuine fetch failure (not
+    # "zero questions") -- the edit must not go through and must not wipe
+    # the previously drafted answers.
+    state_path = tmp_path / "state.json"
+    pending = PendingDecision(posting=_posting("Top Pick"), materials=_materials(), remaining_pool=[], kind="top_pick", sent_at="2026-11-29T09:00:00")
+    save_state(MessagingState(pending=pending, backlog=[], queued_offers=[], last_checked_at=None), state_path)
+    (tmp_path / "resume.md").write_text("resume archive")
+    (tmp_path / "answers.md").write_text("answers archive")
+
+    sends = []
+    monkeypatch.setattr(
+        messaging_module, "classify_reply",
+        lambda text, context, api_call=None: {"category": "edit", "edit_target": "answers", "feedback": "punchier", "backlog_index": -1},
+    )
+    monkeypatch.setattr("accio.applications.fetch_application_questions", lambda posting: None)
+    monkeypatch.setattr(
+        messaging_module, "revise_answers",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("revise_answers must not be called")),
+    )
+
+    messaging_module.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=lambda db_path: [("make the answers punchier", 819319500000000000)],
+        send_call=lambda text, recipient: sends.append(text),
+        now="2026-11-29T10:00:00",
+    )
+
+    assert len(sends) == 1 and "couldn't re-fetch" in sends[0].lower()
+    state = load_state(state_path)
+    assert state.pending.materials.question_answers == _materials().question_answers
+    assert state.pending.posting.title == "Top Pick"
+
+
+def test_run_check_replies_step_all_stale_queued_requests_fall_through_to_queued_offers(tmp_path, monkeypatch):
+    state_path = tmp_path / "state.json"
+    pending = PendingDecision(posting=_posting("Top Pick"), materials=_materials(), remaining_pool=[], kind="top_pick", sent_at="2026-11-29T09:00:00")
+    stale_requests = [
+        QueuedBacklogRequest(posting_url="https://example.com/gone-1", requested_at="2026-11-29T09:10:00"),
+        QueuedBacklogRequest(posting_url="https://example.com/gone-2", requested_at="2026-11-29T09:20:00"),
+    ]
+    queued = ScoredPosting(posting=_posting("Queued Role"), score=15.0, reasons=[], relevance_tier="strong fit")
+    save_state(
+        MessagingState(
+            pending=pending, backlog=[], queued_offers=[queued],
+            last_checked_at=None, queued_backlog_requests=stale_requests,
+        ),
+        state_path,
+    )
+
+    sends = []
+    monkeypatch.setattr(
+        messaging_module, "classify_reply",
+        lambda text, context, api_call=None: {"category": "approve", "edit_target": "", "feedback": "", "backlog_index": -1},
+    )
+    monkeypatch.setattr(messaging_module, "tailor_top_pick", lambda *a, **k: _materials())
+
+    messaging_module.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=lambda db_path: [("yes", 819319500000000000)],
+        send_call=lambda text, recipient: sends.append(text),
+        now="2026-11-29T10:00:00",
+    )
+
+    assert any("Queued Role" in s for s in sends)
+    state = load_state(state_path)
+    assert state.pending.posting.title == "Queued Role"
+    assert state.pending.kind == "backlog_offer"
+    assert state.queued_backlog_requests == []
+    assert state.queued_offers == []
+
+
 def test_run_check_replies_step_promotes_queued_backlog_request_after_reject_exhausts_pool(tmp_path, monkeypatch):
     state_path = tmp_path / "state.json"
     pending = PendingDecision(posting=_posting("Top Pick"), materials=_materials(), remaining_pool=[], kind="top_pick", sent_at="2026-11-29T09:00:00")

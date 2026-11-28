@@ -235,6 +235,13 @@ def format_clarification_message() -> str:
     return "Not sure what you meant -- could you clarify? (approve / reject / tell me what to change)"
 
 
+def format_answers_refetch_failed_message() -> str:
+    return (
+        "Couldn't re-fetch this posting's application questions right now, so I haven't "
+        "changed the answers -- the previous drafts are kept. Try the edit again later."
+    )
+
+
 def format_approval_confirmation(posting: JobPosting) -> str:
     return f"Got it -- {posting.title} at {posting.company} is marked approved and ready."
 
@@ -433,19 +440,26 @@ def run_check_replies_step(
         if classification["edit_target"] == "resume":
             revised = revise_resume(posting, resume_archive, materials.resume_text, feedback, api_call=revise_resume_api_call)
             materials = TailoredMaterials(resume_text=revised, cover_letter_text=materials.cover_letter_text, question_answers=materials.question_answers)
+            send_imessage(_format_materials(materials), recipient, send_call)
         elif classification["edit_target"] == "cover_letter":
             revised = revise_cover_letter(posting, resume_archive, answers_archive, materials.resume_text, materials.cover_letter_text, feedback, api_call=revise_cover_letter_api_call)
             materials = TailoredMaterials(resume_text=materials.resume_text, cover_letter_text=revised, question_answers=materials.question_answers)
+            send_imessage(_format_materials(materials), recipient, send_call)
         else:
             from accio.applications import fetch_application_questions
-            questions = fetch_application_questions(posting) or []
-            revised = revise_answers(
-                posting, questions, resume_archive, answers_archive,
-                materials.resume_text, materials.cover_letter_text,
-                materials.question_answers, feedback, api_call=revise_answers_api_call,
-            )
-            materials = TailoredMaterials(resume_text=materials.resume_text, cover_letter_text=materials.cover_letter_text, question_answers=revised)
-        send_imessage(_format_materials(materials), recipient, send_call)
+            questions = fetch_application_questions(posting)
+            if questions is None:
+                # None is a genuine fetch failure, not "zero questions" -- don't
+                # revise (that would wipe the drafted answers); keep them as-is.
+                send_imessage(format_answers_refetch_failed_message(), recipient, send_call)
+            else:
+                revised = revise_answers(
+                    posting, questions, resume_archive, answers_archive,
+                    materials.resume_text, materials.cover_letter_text,
+                    materials.question_answers, feedback, api_call=revise_answers_api_call,
+                )
+                materials = TailoredMaterials(resume_text=materials.resume_text, cover_letter_text=materials.cover_letter_text, question_answers=revised)
+                send_imessage(_format_materials(materials), recipient, send_call)
         state = MessagingState(
             pending=PendingDecision(posting=pending.posting, materials=materials, remaining_pool=pending.remaining_pool, kind=pending.kind, sent_at=pending.sent_at),
             backlog=state.backlog, queued_offers=state.queued_offers, last_checked_at=now,
