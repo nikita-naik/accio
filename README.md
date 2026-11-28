@@ -10,7 +10,7 @@ Originally prototyped under the name "Erised."
 
 **Core Loop is built and merged** — config, job sourcing (Greenhouse, Lever,
 and Ashby), dedup against your application history, and scoring/ranking,
-ending at a CLI that prints today's top candidate roles. 42 tests passing.
+ending at a CLI that prints today's top candidate roles. 44 tests passing.
 See `docs/superpowers/specs/2026-11-27-core-loop-design.md` for the full
 design, `docs/superpowers/plans/2026-11-27-core-loop-foundation-sourcing-scoring.md`
 for the original foundation plan, and
@@ -19,12 +19,6 @@ sourcing addition.
 
 It does **not** yet implement tailoring, iMessage, or submission — see
 "What's next" below.
-
-**Known issue, not yet fixed:** the seniority scorer treats "director" as
-its highest rung, so any Director-titled posting at a target company
-(accounting, payroll, compliance, editorial — any function) gets an
-oversized seniority bonus regardless of relevance. Diagnosed against real
-sourced data; tracked as a small follow-up fix, not yet applied.
 
 **In design, not yet planned or built:** description-based relevance
 scoring. A live run surfaced that title-only keyword matching can't tell a
@@ -79,13 +73,12 @@ tailored, messaged, or submitted yet.
 
 In rough priority order, based on where the design work stands:
 
-1. Fix the "director" seniority-ladder bug (small, already diagnosed).
-2. Turn the description-based relevance scoring design into an
+1. Turn the description-based relevance scoring design into an
    implementation plan and build it.
-3. Tailoring: generate resume/cover-letter/application-question answers per
+2. Tailoring: generate resume/cover-letter/application-question answers per
    role, drawing on `data/repository-resume.md` and
    `data/repository-application-answers.md`.
-4. Messaging: the iMessage approval loop, including the still-deferred
+3. Messaging: the iMessage approval loop, including the still-deferred
    backlog/multi-submission-flagging mechanism named in the relevance
    scoring design.
-5. Submission: browser automation, gated on your iMessage approval.
+4. Submission: browser automation, gated on your iMessage approval.
