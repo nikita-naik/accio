@@ -1,6 +1,12 @@
 # tests/test_sourcing_ashby.py
+import pytest
+
 from accio.models import JobPosting
-from accio.sourcing.ashby import fetch_ashby_application_questions, fetch_ashby_jobs
+from accio.sourcing.ashby import (
+    ASHBY_JOB_POSTING_QUERY,
+    fetch_ashby_application_questions,
+    fetch_ashby_jobs,
+)
 
 
 def test_fetch_ashby_jobs_maps_fields():
@@ -187,3 +193,81 @@ def test_fetch_ashby_application_questions_handles_null_job_posting():
     )
 
     assert questions == []
+
+
+def test_ashby_query_selects_field_json_scalar_via_inline_fragment():
+    # `field` is a JSON scalar on the real API: selecting subfields on it
+    # (`field { title type }`) is a GraphQL validation error. It must be
+    # selected bare, through the FormFieldEntry inline fragment.
+    assert "... on FormFieldEntry" in ASHBY_JOB_POSTING_QUERY
+    assert "field {" not in ASHBY_JOB_POSTING_QUERY
+
+
+def test_fetch_ashby_application_questions_reads_inline_fragment_field_json():
+    # Shape returned by the real API for the inline-fragment query: `field`
+    # is the full JSON object, and a non-FormFieldEntry entry comes back {}.
+    fake_response = {
+        "data": {
+            "jobPosting": {
+                "applicationForm": {
+                    "sections": [
+                        {
+                            "fieldEntries": [
+                                {
+                                    "field": {
+                                        "id": "abc",
+                                        "path": "_systemfield_name",
+                                        "title": "Name",
+                                        "type": "String",
+                                        "isNullable": False,
+                                    }
+                                },
+                                {},
+                                {
+                                    "field": {
+                                        "id": "def",
+                                        "path": "custom_1",
+                                        "title": "Additional Information",
+                                        "type": "LongText",
+                                        "isNullable": True,
+                                    }
+                                },
+                            ]
+                        }
+                    ]
+                }
+            }
+        }
+    }
+
+    questions = fetch_ashby_application_questions(
+        "co", "1", post_json=lambda url, body: fake_response
+    )
+
+    assert [q.label for q in questions] == ["Additional Information"]
+
+
+def test_fetch_ashby_application_questions_raises_on_graphql_errors_response():
+    # Captured shape of the real API's reply to the old, invalid query:
+    # HTTP 200, an "errors" key, no "data" key.
+    errors_response = {
+        "errors": [
+            {
+                "message": 'Field "field" must not have a selection since type "JSON!" has no subfields.',
+                "locations": [{"line": 10, "column": 17}],
+                "extensions": {"code": "GRAPHQL_VALIDATION_FAILED"},
+            }
+        ]
+    }
+
+    with pytest.raises(ValueError):
+        fetch_ashby_application_questions(
+            "co", "1", post_json=lambda url, body: errors_response
+        )
+
+
+def test_fetch_ashby_application_questions_raises_on_explicit_null_data():
+    with pytest.raises(ValueError):
+        fetch_ashby_application_questions(
+            "co", "1", post_json=lambda url, body: {"data": None}
+        )

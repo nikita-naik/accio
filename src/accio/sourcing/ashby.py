@@ -19,9 +19,8 @@ ASHBY_JOB_POSTING_QUERY = (
     "    applicationForm {\n"
     "      sections {\n"
     "        fieldEntries {\n"
-    "          field {\n"
-    "            title\n"
-    "            type\n"
+    "          ... on FormFieldEntry {\n"
+    "            field\n"
     "          }\n"
     "        }\n"
     "      }\n"
@@ -72,12 +71,23 @@ def fetch_ashby_application_questions(
     }
     data = post_json(ASHBY_GRAPHQL_URL, body)
 
+    # A GraphQL validation/execution error comes back as HTTP 200 with an
+    # "errors" key and no usable "data" -- that's a failure, not "zero
+    # questions", so raise instead of falling through to the null-tolerant
+    # chain below (which would silently produce []).
+    if "errors" in data or data.get("data") is None:
+        raise ValueError(
+            f"Ashby GraphQL response has errors or no data: {data.get('errors')!r}"
+        )
+
     job_posting = (data.get("data") or {}).get("jobPosting") or {}
     sections = ((job_posting.get("applicationForm") or {}).get("sections")) or []
     questions = []
     for section in sections:
-        for entry in section.get("fieldEntries", []):
-            field = entry.get("field", {})
+        for entry in section.get("fieldEntries") or []:
+            # Entries that aren't a FormFieldEntry match no inline fragment
+            # and come back as {} -- skip them like any non-LongText field.
+            field = entry.get("field") or {}
             if field.get("type") == "LongText":
                 questions.append(ApplicationQuestion(label=field["title"]))
     return questions
