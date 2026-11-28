@@ -7,11 +7,24 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
-from accio.messaging_state import BacklogEntry, MessagingState, PendingDecision, load_state, save_state
+from accio.messaging_state import (
+    BacklogEntry,
+    MessagingState,
+    PendingDecision,
+    QueuedBacklogRequest,
+    load_state,
+    save_state,
+)
 from accio.models import JobPosting
 from accio.pipeline import run_pipeline
 from accio.scoring import ScoredPosting
-from accio.tailoring import TailoredMaterials, tailor_top_pick
+from accio.tailoring import (
+    TailoredMaterials,
+    revise_answers,
+    revise_cover_letter,
+    revise_resume,
+    tailor_top_pick,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -299,3 +312,187 @@ def run_send_step(
         last_checked_at=state.last_checked_at,
     )
     save_state(new_state, state_path)
+
+
+def _build_reply_context(pending: PendingDecision | None, backlog: list[BacklogEntry]) -> str:
+    if pending is not None:
+        lines = [f"Pending: {pending.posting.title} at {pending.posting.company}"]
+    else:
+        lines = ["Nothing is currently pending."]
+    if backlog:
+        entries = ", ".join(
+            f"[{i}] {entry.posting.title} at {entry.posting.company}" for i, entry in enumerate(backlog)
+        )
+        lines.append(f"Backlog: {entries}")
+    return "\n".join(lines)
+
+
+def run_check_replies_step(
+    state_path: Path,
+    resume_archive_path: Path,
+    answers_archive_path: Path,
+    recipient: str,
+    db_path: Path | None = None,
+    query_call: Callable[[Path], list[tuple]] | None = None,
+    classify_api_call: Callable[[str, str], object] | None = None,
+    revise_resume_api_call: Callable[[str, str], object] | None = None,
+    revise_cover_letter_api_call: Callable[[str, str], object] | None = None,
+    revise_answers_api_call: Callable[[str, str], object] | None = None,
+    promote_resume_api_call: Callable[[str, str], object] | None = None,
+    promote_cover_letter_api_call: Callable[[str, str], object] | None = None,
+    promote_answers_api_call: Callable[[str, str], object] | None = None,
+    send_call: Callable[[str, str], None] | None = None,
+    now: str | None = None,
+) -> None:
+    now = now or datetime.now().isoformat()
+    state = load_state(state_path)
+    if state.pending is None and not state.backlog:
+        return
+
+    since = state.last_checked_at or (state.pending.sent_at if state.pending else "1970-01-01T00:00:00")
+    messages = fetch_new_messages(since, db_path=db_path, query_call=query_call)
+    if not messages:
+        return
+
+    latest = messages[-1]
+    context = _build_reply_context(state.pending, state.backlog)
+    classification = classify_reply(latest["text"], context, api_call=classify_api_call)
+    category = classification["category"]
+
+    if category == "backlog_reference":
+        index = classification["backlog_index"]
+        if 0 <= index < len(state.backlog):
+            entry = state.backlog[index]
+            if state.pending is not None:
+                send_imessage(
+                    f"Got it -- I'll come back to {entry.posting.title} at {entry.posting.company} "
+                    f"once we've sorted {state.pending.posting.title}.",
+                    recipient, send_call,
+                )
+                new_request = QueuedBacklogRequest(posting_url=entry.posting.url, requested_at=now)
+                save_state(
+                    MessagingState(
+                        pending=state.pending, backlog=state.backlog, queued_offers=state.queued_offers,
+                        last_checked_at=now,
+                        queued_backlog_requests=[*state.queued_backlog_requests, new_request],
+                    ),
+                    state_path,
+                )
+                return
+            new_backlog = [e for e in state.backlog if e.posting.url != entry.posting.url]
+            send_imessage(format_backlog_offer_message_from_entry(entry), recipient, send_call)
+            save_state(
+                MessagingState(
+                    pending=PendingDecision(posting=entry.posting, materials=entry.materials, remaining_pool=[], kind="backlog_offer", sent_at=now),
+                    backlog=new_backlog, queued_offers=state.queued_offers,
+                    last_checked_at=now, queued_backlog_requests=state.queued_backlog_requests,
+                ),
+                state_path,
+            )
+            return
+        # The index didn't resolve to a real entry -- treat as unrecognized.
+        category = "ambiguous"
+
+    if state.pending is None:
+        # Nothing actionable, and nothing pending to clarify about -- stay quiet.
+        save_state(
+            MessagingState(
+                pending=None, backlog=state.backlog, queued_offers=state.queued_offers,
+                last_checked_at=now, queued_backlog_requests=state.queued_backlog_requests,
+            ),
+            state_path,
+        )
+        return
+
+    pending = state.pending
+
+    if category == "approve":
+        send_imessage(format_approval_confirmation(pending.posting), recipient, send_call)
+        state = MessagingState(pending=None, backlog=state.backlog, queued_offers=state.queued_offers, last_checked_at=now, queued_backlog_requests=state.queued_backlog_requests)
+
+    elif category == "reject":
+        if pending.remaining_pool:
+            next_candidate, *rest_pool = pending.remaining_pool
+            materials = tailor_top_pick(next_candidate, resume_archive_path, answers_archive_path)
+            send_imessage(format_decision_message(next_candidate, materials) + format_backlog_footer(state.backlog), recipient, send_call)
+            state = MessagingState(
+                pending=PendingDecision(posting=next_candidate.posting, materials=materials, remaining_pool=rest_pool, kind="top_pick", sent_at=now),
+                backlog=state.backlog, queued_offers=state.queued_offers, last_checked_at=now,
+                queued_backlog_requests=state.queued_backlog_requests,
+            )
+        else:
+            send_imessage(format_pool_exhausted_message(), recipient, send_call)
+            state = MessagingState(pending=None, backlog=state.backlog, queued_offers=state.queued_offers, last_checked_at=now, queued_backlog_requests=state.queued_backlog_requests)
+
+    elif category == "edit" and classification["edit_target"] in ("resume", "cover_letter", "answers"):
+        posting = pending.posting
+        resume_archive = resume_archive_path.read_text()
+        answers_archive = answers_archive_path.read_text()
+        materials = pending.materials
+        feedback = classification["feedback"]
+        if classification["edit_target"] == "resume":
+            revised = revise_resume(posting, resume_archive, materials.resume_text, feedback, api_call=revise_resume_api_call)
+            materials = TailoredMaterials(resume_text=revised, cover_letter_text=materials.cover_letter_text, question_answers=materials.question_answers)
+        elif classification["edit_target"] == "cover_letter":
+            revised = revise_cover_letter(posting, resume_archive, answers_archive, materials.resume_text, materials.cover_letter_text, feedback, api_call=revise_cover_letter_api_call)
+            materials = TailoredMaterials(resume_text=materials.resume_text, cover_letter_text=revised, question_answers=materials.question_answers)
+        else:
+            from accio.applications import fetch_application_questions
+            questions = fetch_application_questions(posting) or []
+            revised = revise_answers(
+                posting, questions, resume_archive, answers_archive,
+                materials.resume_text, materials.cover_letter_text,
+                materials.question_answers, feedback, api_call=revise_answers_api_call,
+            )
+            materials = TailoredMaterials(resume_text=materials.resume_text, cover_letter_text=materials.cover_letter_text, question_answers=revised)
+        send_imessage(_format_materials(materials), recipient, send_call)
+        state = MessagingState(
+            pending=PendingDecision(posting=pending.posting, materials=materials, remaining_pool=pending.remaining_pool, kind=pending.kind, sent_at=pending.sent_at),
+            backlog=state.backlog, queued_offers=state.queued_offers, last_checked_at=now,
+            queued_backlog_requests=state.queued_backlog_requests,
+        )
+
+    else:
+        send_imessage(format_clarification_message(), recipient, send_call)
+        state = MessagingState(pending=state.pending, backlog=state.backlog, queued_offers=state.queued_offers, last_checked_at=now, queued_backlog_requests=state.queued_backlog_requests)
+
+    # Queued backlog requests (explicit, user-initiated) take priority over
+    # queued_offers (same-day strong-fit postings the user never asked about).
+    if state.pending is None and state.queued_backlog_requests:
+        remaining_requests = list(state.queued_backlog_requests)
+        promoted = None
+        while remaining_requests and promoted is None:
+            next_request = remaining_requests.pop(0)
+            # A request whose entry vanished from the backlog since it was
+            # made is stale -- drop it and try the next one.
+            promoted = next((e for e in state.backlog if e.posting.url == next_request.posting_url), None)
+        if promoted is not None:
+            new_backlog = [e for e in state.backlog if e.posting.url != promoted.posting.url]
+            send_imessage(format_backlog_offer_message_from_entry(promoted), recipient, send_call)
+            state = MessagingState(
+                pending=PendingDecision(posting=promoted.posting, materials=promoted.materials, remaining_pool=[], kind="backlog_offer", sent_at=now),
+                backlog=new_backlog, queued_offers=state.queued_offers,
+                last_checked_at=now, queued_backlog_requests=remaining_requests,
+            )
+        else:
+            # Every queued request was stale -- fall through to queued_offers below.
+            state = MessagingState(
+                pending=state.pending, backlog=state.backlog, queued_offers=state.queued_offers,
+                last_checked_at=now, queued_backlog_requests=[],
+            )
+
+    if state.pending is None and state.queued_offers:
+        next_offer, *rest = state.queued_offers
+        offer_materials = tailor_top_pick(
+            next_offer, resume_archive_path, answers_archive_path,
+            resume_api_call=promote_resume_api_call, cover_letter_api_call=promote_cover_letter_api_call,
+            answers_api_call=promote_answers_api_call,
+        )
+        send_imessage(format_backlog_offer_message(next_offer, offer_materials), recipient, send_call)
+        state = MessagingState(
+            pending=PendingDecision(posting=next_offer.posting, materials=offer_materials, remaining_pool=[], kind="backlog_offer", sent_at=now),
+            backlog=state.backlog, queued_offers=rest, last_checked_at=now,
+            queued_backlog_requests=state.queued_backlog_requests,
+        )
+
+    save_state(state, state_path)
