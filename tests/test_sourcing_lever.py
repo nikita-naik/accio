@@ -1,5 +1,5 @@
 # tests/test_sourcing_lever.py
-from accio.sourcing.lever import fetch_lever_jobs
+from accio.sourcing.lever import fetch_lever_application_questions, fetch_lever_jobs
 
 def test_fetch_lever_jobs_maps_fields():
     fake_response = [
@@ -75,3 +75,77 @@ def test_fetch_lever_jobs_handles_missing_description_fields():
 
     assert postings[0].description == ""
     assert postings[0].additional_text == ""
+
+
+def test_fetch_lever_application_questions_appends_apply_to_hosted_url():
+    captured_urls = []
+
+    def fake_fetch_html(url):
+        captured_urls.append(url)
+        return ""
+
+    fetch_lever_application_questions(
+        "https://jobs.lever.co/palantir/6ed76ce8-4156-4b60-b120-403538bd66cd",
+        fetch_html=fake_fetch_html,
+    )
+
+    assert captured_urls == [
+        "https://jobs.lever.co/palantir/6ed76ce8-4156-4b60-b120-403538bd66cd/apply"
+    ]
+
+
+def test_fetch_lever_application_questions_does_not_double_append_apply():
+    captured_urls = []
+
+    def fake_fetch_html(url):
+        captured_urls.append(url)
+        return ""
+
+    fetch_lever_application_questions(
+        "https://jobs.lever.co/palantir/6ed76ce8-4156-4b60-b120-403538bd66cd/apply",
+        fetch_html=fake_fetch_html,
+    )
+
+    assert captured_urls == [
+        "https://jobs.lever.co/palantir/6ed76ce8-4156-4b60-b120-403538bd66cd/apply"
+    ]
+
+
+def test_fetch_lever_application_questions_extracts_textarea_fields_from_embedded_json():
+    embedded_json = (
+        '{&quot;text&quot;:&quot;Additional Questions&quot;,&quot;fields&quot;:['
+        '{&quot;type&quot;:&quot;textarea&quot;,&quot;text&quot;:&quot;Why do you want to work at Palantir?&quot;,'
+        '&quot;description&quot;:&quot;&quot;},'
+        '{&quot;type&quot;:&quot;text&quot;,&quot;text&quot;:&quot;Current location&quot;}'
+        ']}'
+    )
+    fake_html = f'<input type="hidden" value="{embedded_json}" name="cards[abc][baseTemplate]">'
+
+    questions = fetch_lever_application_questions(
+        "https://jobs.lever.co/palantir/1", fetch_html=lambda url: fake_html
+    )
+
+    assert [q.label for q in questions] == ["Why do you want to work at Palantir?"]
+
+
+def test_fetch_lever_application_questions_collects_fields_from_multiple_embedded_cards():
+    card_1 = '{&quot;fields&quot;:[{&quot;type&quot;:&quot;textarea&quot;,&quot;text&quot;:&quot;First question&quot;}]}'
+    card_2 = '{&quot;fields&quot;:[{&quot;type&quot;:&quot;textarea&quot;,&quot;text&quot;:&quot;Second question&quot;}]}'
+    fake_html = (
+        f'<input type="hidden" value="{card_1}" name="cards[a][baseTemplate]">'
+        f'<input type="hidden" value="{card_2}" name="cards[b][baseTemplate]">'
+    )
+
+    questions = fetch_lever_application_questions(
+        "https://jobs.lever.co/co/1", fetch_html=lambda url: fake_html
+    )
+
+    assert [q.label for q in questions] == ["First question", "Second question"]
+
+
+def test_fetch_lever_application_questions_handles_no_embedded_json():
+    questions = fetch_lever_application_questions(
+        "https://jobs.lever.co/co/1", fetch_html=lambda url: "<html>no form here</html>"
+    )
+
+    assert questions == []

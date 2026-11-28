@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import html as html_lib
+import json
+import re
 from datetime import date, datetime, timezone
 from typing import Callable
 
 import requests
 
-from accio.models import JobPosting
+from accio.models import ApplicationQuestion, JobPosting
 
 LEVER_URL = "https://api.lever.co/v0/postings/{company_slug}?mode=json"
+_LEVER_CARD_JSON_PATTERN = re.compile(r'value="([^"]+)"[^>]*name="cards\[[^]]*\]\[baseTemplate\]"')
 
 
 def fetch_lever_jobs(
@@ -37,10 +41,41 @@ def fetch_lever_jobs(
     return postings
 
 
+def fetch_lever_application_questions(
+    url: str,
+    fetch_html: Callable[[str], str] | None = None,
+) -> list[ApplicationQuestion]:
+    fetch_html = fetch_html or _default_fetch_html
+    apply_url = url if url.endswith("/apply") else f"{url}/apply"
+    content = fetch_html(apply_url)
+
+    questions = []
+    for match in _LEVER_CARD_JSON_PATTERN.finditer(content):
+        try:
+            card = json.loads(html_lib.unescape(match.group(1)))
+        except json.JSONDecodeError:
+            continue
+        for field in card.get("fields", []):
+            if field.get("type") == "textarea":
+                questions.append(
+                    ApplicationQuestion(
+                        label=field["text"],
+                        description=field.get("description") or None,
+                    )
+                )
+    return questions
+
+
 def _default_fetch_json(url: str) -> list[dict]:
     response = requests.get(url, timeout=10)
     response.raise_for_status()
     return response.json()
+
+
+def _default_fetch_html(url: str) -> str:
+    response = requests.get(url, timeout=10)
+    response.raise_for_status()
+    return response.text
 
 
 def _parse_epoch_ms(value: int | None) -> date | None:
