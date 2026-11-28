@@ -1,6 +1,8 @@
 import logging
+import sys
 from dataclasses import replace
 from datetime import date
+from pathlib import Path
 
 import pytest
 
@@ -1086,3 +1088,74 @@ def test_conftest_blocks_real_query_call(tmp_path):
 def test_conftest_blocks_real_classification_api_call():
     with pytest.raises(RuntimeError, match="real Anthropic API call"):
         messaging_module._default_classification_api_call("sys", "prompt")
+
+
+def test_main_exits_with_status_1_when_recipient_handle_missing(monkeypatch, capsys):
+    monkeypatch.delenv("ACCIO_RECIPIENT_HANDLE", raising=False)
+    monkeypatch.setattr(messaging_module, "_load_dotenv", lambda *a, **k: None)
+
+    send_calls = []
+    check_calls = []
+    monkeypatch.setattr(messaging_module, "run_send_step", lambda *a, **k: send_calls.append((a, k)))
+    monkeypatch.setattr(messaging_module, "run_check_replies_step", lambda *a, **k: check_calls.append((a, k)))
+    monkeypatch.setattr(sys, "argv", ["accio", "send"])
+
+    with pytest.raises(SystemExit) as exc_info:
+        messaging_module.main()
+
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "ACCIO_RECIPIENT_HANDLE" in captured.err
+    assert send_calls == []
+    assert check_calls == []
+
+
+def test_main_dispatches_send_action_with_recipient_and_default_paths(monkeypatch):
+    monkeypatch.setenv("ACCIO_RECIPIENT_HANDLE", "user@example.com")
+    monkeypatch.setattr(messaging_module, "_load_dotenv", lambda *a, **k: None)
+
+    send_calls = []
+    check_calls = []
+    monkeypatch.setattr(messaging_module, "run_send_step", lambda *a, **k: send_calls.append((a, k)))
+    monkeypatch.setattr(messaging_module, "run_check_replies_step", lambda *a, **k: check_calls.append((a, k)))
+    monkeypatch.setattr(sys, "argv", ["accio", "send"])
+
+    messaging_module.main()
+
+    assert check_calls == []
+    assert len(send_calls) == 1
+    args, kwargs = send_calls[0]
+    assert kwargs == {}
+    assert args == (
+        Path("data/targets.yaml"),
+        Path("data/applications_log.csv"),
+        Path("data/relevance_profile.md"),
+        Path("data/repository-resume.md"),
+        Path("data/repository-application-answers.md"),
+        Path("data/messaging_state.json"),
+        "user@example.com",
+    )
+
+
+def test_main_dispatches_check_replies_action_with_recipient_and_default_paths(monkeypatch):
+    monkeypatch.setenv("ACCIO_RECIPIENT_HANDLE", "user@example.com")
+    monkeypatch.setattr(messaging_module, "_load_dotenv", lambda *a, **k: None)
+
+    send_calls = []
+    check_calls = []
+    monkeypatch.setattr(messaging_module, "run_send_step", lambda *a, **k: send_calls.append((a, k)))
+    monkeypatch.setattr(messaging_module, "run_check_replies_step", lambda *a, **k: check_calls.append((a, k)))
+    monkeypatch.setattr(sys, "argv", ["accio", "check-replies"])
+
+    messaging_module.main()
+
+    assert send_calls == []
+    assert len(check_calls) == 1
+    args, kwargs = check_calls[0]
+    assert kwargs == {}
+    assert args == (
+        Path("data/messaging_state.json"),
+        Path("data/repository-resume.md"),
+        Path("data/repository-application-answers.md"),
+        "user@example.com",
+    )
