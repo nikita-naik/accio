@@ -30,6 +30,8 @@ def fetch_lever_jobs(
                 location=categories.get("location", ""),
                 url=job.get("hostedUrl", ""),
                 posted_date=_parse_epoch_ms(job.get("createdAt")),
+                description=job.get("descriptionPlain") or "",
+                additional_text=job.get("additionalPlain") or "",
             )
         )
     return postings
