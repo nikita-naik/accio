@@ -292,3 +292,21 @@ def test_tailor_top_pick_propagates_resume_generation_failure(tmp_path, monkeypa
             _scored_posting(), resume_archive_path, answers_archive_path,
             resume_api_call=failing_resume_call,
         )
+
+
+def test_conftest_blocks_real_text_api_call():
+    """The autouse fixture in conftest.py must stop any test that forgets to
+    inject a fake api_call from reaching the real Anthropic API."""
+    import accio.tailoring
+
+    with pytest.raises(RuntimeError, match="real Anthropic API call"):
+        accio.tailoring._default_text_api_call("System.", "Prompt.")
+
+
+def test_conftest_blocks_real_answers_api_call():
+    """The autouse fixture in conftest.py must stop any test that forgets to
+    inject a fake api_call from reaching the real Anthropic API."""
+    import accio.tailoring
+
+    with pytest.raises(RuntimeError, match="real Anthropic API call"):
+        accio.tailoring._default_answers_api_call("System.", "Prompt.")
