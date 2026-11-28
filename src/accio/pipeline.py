@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from datetime import date
 from pathlib import Path
@@ -84,7 +85,19 @@ def run_pipeline(
     return rescored_shortlist + tail
 
 
+def _load_dotenv(path: Path = Path(".env")) -> None:
+    if not path.exists():
+        return
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
+
+
 def main() -> None:
+    _load_dotenv()
     parser = argparse.ArgumentParser(description="Rank today's candidate roles")
     parser.add_argument("--targets", type=Path, default=Path("data/targets.yaml"))
     parser.add_argument(

@@ -1,3 +1,4 @@
+import os
 import sys
 from datetime import date
 from pathlib import Path
@@ -364,3 +365,41 @@ def test_fetch_all_postings_calls_ashby_for_ashby_companies(monkeypatch):
     pipeline_module.fetch_all_postings(targets)
 
     assert ("ashby", "Harvey", "harvey") in calls
+
+
+def test_load_dotenv_sets_env_vars_from_file_without_overriding_existing(tmp_path, monkeypatch):
+    env_file = tmp_path / ".env"
+    env_file.write_text("ANTHROPIC_API_KEY=from-file\nOTHER_VAR=value\n")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OTHER_VAR", raising=False)
+
+    pipeline_module._load_dotenv(env_file)
+
+    assert os.environ["ANTHROPIC_API_KEY"] == "from-file"
+    assert os.environ["OTHER_VAR"] == "value"
+
+
+def test_load_dotenv_does_not_override_already_set_env_var(tmp_path, monkeypatch):
+    env_file = tmp_path / ".env"
+    env_file.write_text("ANTHROPIC_API_KEY=from-file\n")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "already-set")
+
+    pipeline_module._load_dotenv(env_file)
+
+    assert os.environ["ANTHROPIC_API_KEY"] == "already-set"
+
+
+def test_load_dotenv_handles_missing_file_without_crashing(tmp_path):
+    missing = tmp_path / "does_not_exist.env"
+
+    pipeline_module._load_dotenv(missing)  # must not raise
+
+
+def test_load_dotenv_skips_blank_lines_and_comments(tmp_path, monkeypatch):
+    env_file = tmp_path / ".env"
+    env_file.write_text("# a comment\n\nKEY=value\n")
+    monkeypatch.delenv("KEY", raising=False)
+
+    pipeline_module._load_dotenv(env_file)
+
+    assert os.environ["KEY"] == "value"
