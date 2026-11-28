@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -8,7 +9,11 @@ from accio.applications import QUESTIONS_UNAVAILABLE_LABEL, fetch_application_qu
 from accio.models import ApplicationQuestion, JobPosting
 from accio.scoring import ScoredPosting
 
+logger = logging.getLogger(__name__)
+
 TAILORING_MODEL = "claude-opus-5-5"
+
+ANSWERS_GENERATION_FAILED_LABEL = "[ANSWERS GENERATION FAILED]"
 
 # Stop reasons meaning the model ended before producing usable output.
 EARLY_STOP_REASONS = {"max_tokens", "refusal"}
@@ -246,10 +251,21 @@ def tailor_top_pick(
             "Check the application page manually.",
         )]
     else:
-        question_answers = generate_answers(
-            posting, questions, resume_archive, answers_archive,
-            resume_text, cover_letter_text, api_call=answers_api_call,
-        )
+        # Deliberately narrow exception to the module's no-safe-fallback
+        # design: an answers-step failure shouldn't discard the resume and
+        # cover letter already generated above. Resume/cover-letter failures
+        # still propagate uncaught.
+        try:
+            question_answers = generate_answers(
+                posting, questions, resume_archive, answers_archive,
+                resume_text, cover_letter_text, api_call=answers_api_call,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Answers generation failed for %s; keeping resume and cover letter",
+                posting.company, exc_info=True,
+            )
+            question_answers = [(ANSWERS_GENERATION_FAILED_LABEL, str(exc))]
 
     return TailoredMaterials(
         resume_text=resume_text,

@@ -6,6 +6,7 @@ from accio.applications import QUESTIONS_UNAVAILABLE_LABEL
 from accio.models import ApplicationQuestion, JobPosting
 from accio.scoring import ScoredPosting
 from accio.tailoring import (
+    ANSWERS_GENERATION_FAILED_LABEL,
     TailoredMaterials,
     build_answers_prompt,
     build_cover_letter_prompt,
@@ -272,6 +273,56 @@ def test_tailor_top_pick_converts_fetch_failure_to_marker(tmp_path, monkeypatch)
     )
 
     assert result.question_answers == [(QUESTIONS_UNAVAILABLE_LABEL, "Could not retrieve this posting's real application questions. Check the application page manually.")]
+
+
+def test_tailor_top_pick_keeps_resume_and_cover_letter_when_answers_generation_fails(
+    tmp_path, monkeypatch
+):
+    import accio.tailoring as tailoring_module
+
+    resume_archive_path = tmp_path / "resume.md"
+    resume_archive_path.write_text("RESUME ARCHIVE")
+    answers_archive_path = tmp_path / "answers.md"
+    answers_archive_path.write_text("ANSWERS ARCHIVE")
+
+    monkeypatch.setattr(
+        tailoring_module, "fetch_application_questions",
+        lambda posting: [ApplicationQuestion(label="Why us?")],
+    )
+
+    # A plain-text reply with no tool_use block -- a realistic failure for
+    # the answers step that makes parse_answer_judgments raise.
+    result = tailor_top_pick(
+        _scored_posting(), resume_archive_path, answers_archive_path,
+        resume_api_call=lambda system, prompt: _FakeTextResponse("DRAFTED RESUME"),
+        cover_letter_api_call=lambda system, prompt: _FakeTextResponse("DRAFTED COVER LETTER"),
+        answers_api_call=lambda system, prompt: _FakeTextResponse("I'd rather not."),
+    )
+
+    assert result.resume_text == "DRAFTED RESUME"
+    assert result.cover_letter_text == "DRAFTED COVER LETTER"
+    assert len(result.question_answers) == 1
+    label, detail = result.question_answers[0]
+    assert label == ANSWERS_GENERATION_FAILED_LABEL == "[ANSWERS GENERATION FAILED]"
+    assert "No tool_use block" in detail
+
+
+def test_tailor_top_pick_propagates_cover_letter_generation_failure(tmp_path, monkeypatch):
+    import accio.tailoring as tailoring_module
+
+    resume_archive_path = tmp_path / "resume.md"
+    resume_archive_path.write_text("RESUME ARCHIVE")
+    answers_archive_path = tmp_path / "answers.md"
+    answers_archive_path.write_text("ANSWERS ARCHIVE")
+
+    monkeypatch.setattr(tailoring_module, "fetch_application_questions", lambda posting: [])
+
+    with pytest.raises(ValueError):
+        tailor_top_pick(
+            _scored_posting(), resume_archive_path, answers_archive_path,
+            resume_api_call=lambda system, prompt: _FakeTextResponse("DRAFTED RESUME"),
+            cover_letter_api_call=lambda system, prompt: _FakeTextResponse("", stop_reason="refusal"),
+        )
 
 
 def test_tailor_top_pick_propagates_resume_generation_failure(tmp_path, monkeypatch):
