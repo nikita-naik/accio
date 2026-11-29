@@ -25,14 +25,14 @@ matching can't tell a genuinely matching customer-facing role (e.g.
 "Applied AI Engineer, Commercial") from a superficially similar but
 irrelevant one (e.g. "Staff+ Software Engineer, Deployment"), so after
 keyword ranking, an LLM (Claude, via the `anthropic` package) reads each of
-the top 40 shortlisted roles' actual descriptions against your
-relevance profile, in two calls of 20, tiers each one **strong fit / worth
+the top 80 shortlisted roles' actual descriptions against your
+relevance profile, in four calls of 20, tiers each one **strong fit / worth
 considering / not a fit** with a one-line reason, and reorders the
-shortlist by tier across both calls (ties broken by keyword score; roles
+shortlist by tier across all calls (ties broken by keyword score; roles
 left unjudged come last). Requires the `ANTHROPIC_API_KEY` environment
 variable; if it's missing, the profile file is missing, or an API call
 fails, the pipeline logs a warning and that batch falls back to the
-keyword-ranked order while the other batch keeps its judgments. See
+keyword-ranked order while the other batches keep their judgments. See
 `docs/superpowers/specs/2026-11-28-description-relevance-scoring-design.md`
 and `docs/superpowers/plans/2026-11-28-description-relevance-scoring.md`.
 
@@ -56,7 +56,7 @@ before (only the flat +1 for a `locations` match).
 Before relevance scoring, the same role posted in several cities (same
 company and title, ignoring case and extra spaces) is merged into one: the
 best-placed posting is kept and the others' locations are recorded in its
-`other_locations`. The 40 roles that get read include at most 10 from any
+`other_locations`. The 80 roles that get read include at most 10 from any
 one company.
 
 **Tailoring is built.** For the day's top-ranked posting, the pipeline

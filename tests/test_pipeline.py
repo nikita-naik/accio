@@ -282,10 +282,10 @@ def test_run_pipeline_without_location_rules_keeps_us_postings(tmp_path: Path, m
     assert not any(r.startswith("location priority") for r in ranked[0].reasons)
 
 
-def test_run_pipeline_reads_forty_in_two_batches_capped_per_company(tmp_path: Path, monkeypatch):
+def test_run_pipeline_reads_eighty_in_four_batches_capped_per_company(tmp_path: Path, monkeypatch):
     import re
 
-    companies = [f"Co{n}" for n in range(5)]
+    companies = [f"Co{n}" for n in range(9)]
     targets_yaml = (
         "companies:\n"
         + "".join(f"  - name: {c}\n    greenhouse_board_token: {c.lower()}\n" for c in companies)
@@ -305,7 +305,7 @@ def test_run_pipeline_reads_forty_in_two_batches_capped_per_company(tmp_path: Pa
     def fake_relevance(profile: str, prompt: str):
         seen = re.findall(r"^\[(\d+)\] (.+?) at (\S+) \(", prompt, flags=re.M)
         calls.append([(title, company) for _i, title, company in seen])
-        strong_index = 0 if len(calls) == 2 else None
+        strong_index = 0 if len(calls) == 4 else None
 
         class _Block:
             type = "tool_use"
@@ -330,15 +330,15 @@ def test_run_pipeline_reads_forty_in_two_batches_capped_per_company(tmp_path: Pa
         today=date(2026, 11, 27), relevance_api_call=fake_relevance,
     )
 
-    assert [len(batch) for batch in calls] == [20, 20]
+    assert [len(batch) for batch in calls] == [20, 20, 20, 20]
     read = [company for batch in calls for _title, company in batch]
     assert max(read.count(c) for c in companies) == 10
-    # The one strong fit came from the second batch and still leads overall.
+    # The one strong fit came from the last batch and still leads overall.
     assert ranked[0].relevance_tier == "strong fit"
-    assert ranked[0].posting.title == calls[1][0][0]
-    # Nothing is lost: the unread roles follow the judged forty.
-    assert len(ranked) == 75
-    assert all(s.relevance_tier is None for s in ranked[40:])
+    assert ranked[0].posting.title == calls[3][0][0]
+    # Nothing is lost: the unread roles follow the judged eighty.
+    assert len(ranked) == 135
+    assert all(s.relevance_tier is None for s in ranked[80:])
 
 
 def test_fetch_all_postings_calls_correct_source_per_company(monkeypatch):

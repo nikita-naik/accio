@@ -72,7 +72,7 @@ def run_pipeline(
     profile_path: Path = Path("data/relevance_profile.md"),
     today: date | None = None,
     relevance_api_call: Callable[[str, str], object] | None = None,
-    shortlist_size: int = 40,
+    shortlist_size: int = 80,
     per_company_cap: int = 10,
     relevance_batch_size: int = 20,
 ) -> list[ScoredPosting]:

@@ -78,6 +78,25 @@ def test_save_and_load_state_round_trips_pending_decision(tmp_path):
     assert loaded == state
 
 
+def test_save_and_load_state_round_trips_other_locations_of_a_merged_role(tmp_path):
+    from dataclasses import replace
+
+    merged = replace(_posting(), other_locations=("Paris, France", "Dublin"))
+    scored = ScoredPosting(posting=merged, score=10.0, reasons=[], relevance_tier="worth considering")
+    pending = PendingDecision(
+        posting=merged, materials=_materials(),
+        remaining_pool=[scored], kind="top_pick", sent_at="2026-11-29T09:00:00",
+    )
+    state = MessagingState(pending=pending, backlog=[], queued_offers=[scored], last_checked_at=None)
+    path = tmp_path / "state.json"
+
+    save_state(state, path)
+    loaded = load_state(path)
+
+    assert loaded == state
+    assert loaded.pending.posting.other_locations == ("Paris, France", "Dublin")
+
+
 def test_save_and_load_state_round_trips_backlog_and_queued_offers(tmp_path):
     scored = ScoredPosting(posting=_posting("Backup Role"), score=8.0, reasons=[], relevance_tier="strong fit")
     backlog_entry = BacklogEntry(posting=_posting("Backlog Role"), materials=_materials(), added_at="2026-11-28T09:00:00")
