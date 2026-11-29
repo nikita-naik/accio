@@ -714,6 +714,78 @@ def test_run_send_step_does_not_resend_when_a_decision_is_already_pending(tmp_pa
     assert state.pending.posting.title == "Already Pending"
 
 
+def _run_send_step_with(tmp_path, monkeypatch, ranked):
+    """Run the send step on a fixed ranked list; returns (texts sent, titles
+    tailored, files sent, state path)."""
+    state_path = tmp_path / "state.json"
+    texts, tailored, files = [], [], []
+
+    def fake_tailor(scored, *args, **kwargs):
+        tailored.append(scored.posting.title)
+        return _materials()
+
+    monkeypatch.setattr(messaging_module, "run_pipeline", lambda *a, **k: ranked)
+    monkeypatch.setattr(messaging_module, "tailor_top_pick", fake_tailor)
+
+    messaging_module.run_send_step(
+        tmp_path / "targets.yaml", tmp_path / "log.csv", tmp_path / "profile.md",
+        tmp_path / "resume.md", tmp_path / "answers.md", state_path, "user@example.com",
+        send_call=lambda text, recipient: texts.append(text), now="2026-11-29T09:00:00",
+        send_file_call=lambda path, recipient: files.append(path), confirm_call=_no_confirm,
+    )
+    return texts, tailored, files, state_path
+
+
+def test_run_send_step_skips_a_top_ranked_not_a_fit_for_a_worth_considering(tmp_path, monkeypatch):
+    ranked = [
+        ScoredPosting(posting=_posting("Not A Fit"), score=20.0, reasons=[], relevance_tier="not a fit"),
+        ScoredPosting(posting=_posting("Worth Considering"), score=12.0, reasons=[], relevance_tier="worth considering"),
+        ScoredPosting(posting=_posting("Unjudged"), score=11.0, reasons=[], relevance_tier=None),
+        ScoredPosting(posting=_posting("Also Worth"), score=10.0, reasons=[], relevance_tier="worth considering"),
+    ]
+
+    texts, tailored, _files, state_path = _run_send_step_with(tmp_path, monkeypatch, ranked)
+
+    assert tailored == ["Worth Considering"]
+    assert "Worth Considering" in texts[0]
+    state = load_state(state_path)
+    assert state.pending.posting.title == "Worth Considering"
+    assert [s.posting.title for s in state.pending.remaining_pool] == ["Also Worth"]
+    assert state.queued_offers == []
+
+
+def test_run_send_step_sends_one_short_text_when_nothing_clears_the_bar(tmp_path, monkeypatch):
+    ranked = [
+        ScoredPosting(posting=_posting("Not A Fit"), score=20.0, reasons=[], relevance_tier="not a fit"),
+        ScoredPosting(posting=_posting("Unjudged"), score=11.0, reasons=[], relevance_tier=None),
+    ]
+
+    texts, tailored, files, state_path = _run_send_step_with(tmp_path, monkeypatch, ranked)
+
+    assert tailored == []
+    assert files == []
+    assert len(texts) == 1
+    assert "nothing cleared the bar" in texts[0].lower()
+    assert "did not run" not in texts[0]
+    assert load_state(state_path).pending is None
+
+
+def test_run_send_step_says_relevance_did_not_run_when_everything_is_unjudged(tmp_path, monkeypatch):
+    ranked = [
+        ScoredPosting(posting=_posting("Unjudged A"), score=20.0, reasons=[], relevance_tier=None),
+        ScoredPosting(posting=_posting("Unjudged B"), score=11.0, reasons=[], relevance_tier=None),
+    ]
+
+    texts, tailored, files, state_path = _run_send_step_with(tmp_path, monkeypatch, ranked)
+
+    assert tailored == []
+    assert files == []
+    assert len(texts) == 1
+    assert "nothing cleared the bar" in texts[0].lower()
+    assert "relevance step did not run" in texts[0]
+    assert load_state(state_path).pending is None
+
+
 def test_run_check_replies_step_exits_cleanly_when_no_new_messages(tmp_path, monkeypatch):
     state_path = tmp_path / "state.json"
     pending = PendingDecision(posting=_posting(), materials=_materials(), remaining_pool=[], kind="top_pick", sent_at="2026-11-29T09:00:00")

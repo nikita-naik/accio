@@ -638,6 +638,22 @@ def _rerender_pending(pending: PendingDecision, materials: TailoredMaterials, ou
     return _render_for_posting(pending.posting, materials, outbox_dir, now)
 
 
+TAILORABLE_TIERS = ("strong fit", "worth considering")
+
+
+def format_nothing_cleared_message(ranked: list[ScoredPosting]) -> str:
+    if all(s.relevance_tier is None for s in ranked):
+        return (
+            "Nothing cleared the bar today: the relevance step did not run, "
+            "so no role was judged. Check the logs."
+        )
+    judged = sum(1 for s in ranked if s.relevance_tier is not None)
+    return (
+        f"Nothing cleared the bar today: none of the {judged} roles read was "
+        "a strong fit or worth considering."
+    )
+
+
 def run_send_step(
     targets_path: Path,
     log_path: Path,
@@ -672,7 +688,11 @@ def run_send_step(
         send_imessage("No eligible postings today.", recipient, send_call)
         return
 
-    top_pick = ranked[0]
+    # Only a role the relevance step judged a fit may be tailored and sent.
+    top_pick = next((s for s in ranked if s.relevance_tier in TAILORABLE_TIERS), None)
+    if top_pick is None:
+        send_imessage(format_nothing_cleared_message(ranked), recipient, send_call)
+        return
     materials = tailor_top_pick(
         top_pick, resume_archive_path, answers_archive_path,
         baseline_path or DEFAULT_BASELINE_PATH, voice_samples_dir or DEFAULT_VOICE_SAMPLES_DIR,
@@ -681,7 +701,7 @@ def run_send_step(
     )
     baseline = _baseline_or_none(baseline_path)
 
-    rest = ranked[1:]
+    rest = [s for s in ranked if s is not top_pick]
     queued_offers = [s for s in rest if s.relevance_tier == "strong fit"]
     # The reject cascade only ever offers "worth considering" postings --
     # never "not a fit" or unjudged ones.
