@@ -1,5 +1,7 @@
 # Accio
 
+*Built by [Nikita Naik](https://www.linkedin.com/in/nikitanaikuk/).*
+
 Accio is a job-search agent I built for my own search. It finds roles worth
 applying to, drafts a tailored resume and cover letter for the best one, and
 sends them to me for approval. It never submits anything on its own.
@@ -27,8 +29,8 @@ gaps is a prompt for me to decide, not something ready to send.
 ## How it works
 
 1. **Source.** Read open roles from each target company's public job board.
-2. **Rank.** Score every role on title, location, and how recently it was
-   posted, then merge the same role across cities and cap how many can come
+2. **Rank.** Score every role on title, keywords, location and recency,
+   then merge the same role across cities and cap how many can come
    from one company.
 3. **Read.** A model reads the top 80 descriptions and rates each one
    against a written profile of what I am looking for. Titles alone cannot
@@ -38,8 +40,37 @@ gaps is a prompt for me to decide, not something ready to send.
 5. **Approve.** Text me a short summary with both PDFs. I reply in plain
    words to approve, reject, ask for a change, or hold the role for later.
 
-On a typical day that is roughly 7,000 distinct roles in, 80 descriptions
-read, and one application in front of me.
+Each day that is about 7,000 open roles scanned, 80 descriptions read, and
+one application in front of me.
+
+## What it produces
+
+Everything below is generated from invented data by
+`scripts/build_sample.py`: a fictional candidate, employers and role.
+
+The approval message:
+
+```
+Today's pick: Deployment Strategist
+Example AI · London
+Also in: Amsterdam, Munich
+https://example.com/careers/deployment-strategist
+
+Why: strong fit. customer-embedded role owning discovery through production adoption
+
+Needs your attention (3 gaps): The role asks for Kubernetes in production and
+fluent German, and your archive supports neither. Decide how to handle both
+before approving.
+
+Reply: approve / reject / or tell me what to change
+
+Attached: resume.pdf and cover_letter.pdf. If they're missing, tell me.
+```
+
+The resume that comes with it, with the unsupported requirement marked in
+red where a claim would otherwise go ([PDF](docs/examples/sample-resume.pdf)):
+
+![Sample one-page resume with a gap marker](docs/examples/sample-resume.png)
 
 ## Decisions I would defend
 
@@ -81,7 +112,8 @@ It found the time-zone bug above, a way for the layout loop to delete a gap
 in order to tidy a line, and a font defect that spaced dates unevenly. Each
 finding was reproduced with a failing test before it was fixed.
 
-The designs and plans are in `docs/superpowers/`. The suite has 557 tests.
+The designs and plans are in `docs/superpowers/`. The suite has over 500
+tests.
 
 ## Honest limits
 
@@ -90,8 +122,8 @@ The designs and plans are in `docs/superpowers/`. The suite has 557 tests.
 - It drafts answers to free-text application questions only, not dropdowns
   or uploads.
 - It handles one pending decision at a time.
-- Each stage has been run against real postings and real messages, but the
-  whole chain has not yet been run end to end on the current code.
+- It has been run end to end for real, from sourcing through to a recorded
+  approval, but each command is still started by hand. Nothing is scheduled.
 - Nothing is submitted. That step is deliberately not built.
 
 ## What comes next
