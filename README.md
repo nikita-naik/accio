@@ -8,6 +8,9 @@ me both for a yes or no. It works from a canon of my experience, so every
 claim traces back to something I wrote. It's built to run once a day, and
 it never hits submit.
 
+It's named after the summoning charm: say the word and the thing you want
+comes to you.
+
 A good application takes me a few hours, and most of that time is work a
 machine does well: finding the role, reading the description, and reshaping
 things I've already written. Two parts I keep for myself: deciding what's
