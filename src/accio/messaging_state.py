@@ -9,6 +9,7 @@ from pathlib import Path
 
 from accio.models import JobPosting
 from accio.pdf_render import MaterialFiles
+from accio.resume_model import resume_from_dict, resume_to_dict
 from accio.scoring import ScoredPosting
 from accio.tailoring import TailoredMaterials
 
@@ -91,19 +92,31 @@ def _scored_from_dict(data: dict) -> ScoredPosting:
     )
 
 
+class _OlderStateFormat(Exception):
+    """Materials saved before the resume became structured data."""
+
+
 def _materials_to_dict(materials: TailoredMaterials) -> dict:
     return {
-        "resume_text": materials.resume_text,
+        "resume": resume_to_dict(materials.resume),
+        "cover_letter_subject": materials.cover_letter_subject,
         "cover_letter_text": materials.cover_letter_text,
         "question_answers": [list(pair) for pair in materials.question_answers],
+        "attention_summary": materials.attention_summary,
+        "layout_notes": list(materials.layout_notes),
     }
 
 
 def _materials_from_dict(data: dict) -> TailoredMaterials:
+    if "resume" not in data:
+        raise _OlderStateFormat()
     return TailoredMaterials(
-        resume_text=data["resume_text"],
+        resume=resume_from_dict(data["resume"]),
+        cover_letter_subject=data["cover_letter_subject"],
         cover_letter_text=data["cover_letter_text"],
         question_answers=[tuple(pair) for pair in data["question_answers"]],
+        attention_summary=data.get("attention_summary", ""),
+        layout_notes=list(data.get("layout_notes", [])),
     )
 
 
@@ -212,7 +225,13 @@ def _state_from_dict(data: dict) -> MessagingState:
 def load_state(path: Path) -> MessagingState:
     if not path.exists():
         return MessagingState(pending=None, backlog=[], queued_offers=[], last_checked_at=None)
-    return _state_from_dict(json.loads(path.read_text()))
+    try:
+        return _state_from_dict(json.loads(path.read_text()))
+    except _OlderStateFormat:
+        raise ValueError(
+            f"{path} was written by an older version and cannot be read. "
+            f"Move it aside (for example to {path}.old) and run again."
+        ) from None
 
 
 def save_state(state: MessagingState, path: Path) -> None:

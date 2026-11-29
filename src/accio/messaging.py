@@ -21,22 +21,23 @@ from accio.messaging_state import (
     save_state,
 )
 from accio.models import JobPosting
-from accio.pdf_render import (
-    MaterialFiles,
-    find_gaps,
-    find_placeholders,
-    outbox_folder,
-    render_material_files,
-    unrenderable_characters,
-)
+from accio.pdf_render import MaterialFiles, outbox_folder, render_material_files
 from accio.pipeline import _load_dotenv, run_pipeline
 from accio.scoring import ScoredPosting
+from accio.resume_model import ResumeDocument, changed_titles, load_baseline
 from accio.tailoring import (
     TailoredMaterials,
+    attention_facts,
+    fallback_attention_summary,
+    fit_cover_letter_to_page,
+    fit_resume_to_page,
+    gap_total,
+    load_voice_samples,
     revise_answers,
     revise_cover_letter,
     revise_resume,
     tailor_top_pick,
+    with_attention_summary,
 )
 
 logger = logging.getLogger(__name__)
@@ -393,7 +394,6 @@ def _default_classification_api_call(system: str, prompt: str) -> object:
     )
 
 
-_GAP_LINE_LIMIT = 120
 _DECISION_REPLY_LINE = "Reply: approve / reject / or tell me what to change"
 _OFFER_REPLY_LINE = "Reply: submit today / hold in backlog / or tell me what to change"
 _REVISION_REPLY_LINE = "Reply: approve / reject / or tell me what else to change"
@@ -420,39 +420,27 @@ def _why_block(scored: ScoredPosting) -> str | None:
     return f"Why: {tier}. {reason}"
 
 
-def _gap_count(count: int) -> str:
-    return "1 gap" if count == 1 else f"{count} gaps"
-
-
 def _attention_block(materials: TailoredMaterials) -> str | None:
-    answers_text = "\n".join(answer for _label, answer in materials.question_answers)
-    sides = [
-        ("resume", materials.resume_text),
-        ("cover letter", materials.cover_letter_text),
-        ("answers", answers_text),
-    ]
-    counts = []
-    lines = []
-    for name, text in sides:
-        gaps = find_gaps(text)
-        if gaps:
-            counts.append(f"{_gap_count(len(gaps))} in the {name}")
-        for gap in gaps:
-            if len(gap) > _GAP_LINE_LIMIT:
-                gap = gap[: _GAP_LINE_LIMIT - 1] + "…"
-            lines.append(f"- {name}: {gap}")
-    for name, text in sides:
-        for placeholder in find_placeholders(text):
-            lines.append(f"- {name}: unfilled placeholder {placeholder}")
-    # Only the resume and cover letter become PDFs.
-    for name, text in sides[:2]:
-        characters = unrenderable_characters(text)
-        if characters:
-            lines.append(f"- {name}: characters the PDF can't show (printed as ?): {' '.join(characters)}")
-    if not lines:
+    """A count and a short summary; the detail is in the PDFs."""
+    facts = attention_facts(materials)
+    summary = materials.attention_summary or fallback_attention_summary(facts)
+    if not summary:
         return None
-    header = "Needs your attention:" + (f" {', '.join(counts)}" if counts else "")
-    return "\n".join([header, *lines])
+    gaps = gap_total(facts)
+    label = f" ({gaps} gap{'' if gaps == 1 else 's'})" if gaps else ""
+    return f"Needs your attention{label}: {summary}"
+
+
+def _titles_block(materials: TailoredMaterials, baseline: ResumeDocument | None) -> str | None:
+    """Names any job title that differs from the owner's own resume."""
+    if baseline is None:
+        return None
+    changed = changed_titles(baseline, materials.resume)
+    if not changed:
+        return None
+    return "Titles used: " + "; ".join(
+        f"{heading} as {title}{' (new)' if is_new else ''}" for heading, title, is_new in changed
+    )
 
 
 def _answers_block(materials: TailoredMaterials) -> str | None:
@@ -468,31 +456,41 @@ def _join_blocks(*blocks: str | None) -> str:
     return "\n\n".join(block for block in blocks if block)
 
 
-def format_decision_message(scored: ScoredPosting, materials: TailoredMaterials) -> str:
+def format_decision_message(
+    scored: ScoredPosting, materials: TailoredMaterials, baseline: ResumeDocument | None = None,
+) -> str:
     return _join_blocks(
         _posting_block("Today's pick", scored.posting), _why_block(scored),
-        _attention_block(materials), _answers_block(materials), _DECISION_REPLY_LINE, _ATTACHMENTS_LINE,
+        _attention_block(materials), _titles_block(materials, baseline),
+        _answers_block(materials), _DECISION_REPLY_LINE, _ATTACHMENTS_LINE,
     )
 
 
-def format_backlog_offer_message(scored: ScoredPosting, materials: TailoredMaterials) -> str:
+def format_backlog_offer_message(
+    scored: ScoredPosting, materials: TailoredMaterials, baseline: ResumeDocument | None = None,
+) -> str:
     return _join_blocks(
         _posting_block("Also cleared the bar today", scored.posting), _why_block(scored),
-        _attention_block(materials), _answers_block(materials), _OFFER_REPLY_LINE, _ATTACHMENTS_LINE,
+        _attention_block(materials), _titles_block(materials, baseline),
+        _answers_block(materials), _OFFER_REPLY_LINE, _ATTACHMENTS_LINE,
     )
 
 
-def format_backlog_offer_message_from_entry(entry: BacklogEntry) -> str:
+def format_backlog_offer_message_from_entry(entry: BacklogEntry, baseline: ResumeDocument | None = None) -> str:
     return _join_blocks(
         _posting_block("From your backlog", entry.posting),
-        _attention_block(entry.materials), _answers_block(entry.materials), _OFFER_REPLY_LINE, _ATTACHMENTS_LINE,
+        _attention_block(entry.materials), _titles_block(entry.materials, baseline),
+        _answers_block(entry.materials), _OFFER_REPLY_LINE, _ATTACHMENTS_LINE,
     )
 
 
-def format_revision_message(posting: JobPosting, materials: TailoredMaterials, edit_target: str) -> str:
+def format_revision_message(
+    posting: JobPosting, materials: TailoredMaterials, edit_target: str, baseline: ResumeDocument | None = None,
+) -> str:
     return _join_blocks(
         f"Updated {_EDIT_TARGET_NAMES[edit_target]} for {posting.title} at {posting.company}",
-        _attention_block(materials), _answers_block(materials), _REVISION_REPLY_LINE, _ATTACHMENTS_LINE,
+        _attention_block(materials), _titles_block(materials, baseline),
+        _answers_block(materials), _REVISION_REPLY_LINE, _ATTACHMENTS_LINE,
     )
 
 
@@ -596,8 +594,35 @@ def _files_exist(files: MaterialFiles | None) -> bool:
     return files is not None and Path(files.resume_pdf).is_file() and Path(files.cover_letter_pdf).is_file()
 
 
+DEFAULT_BASELINE_PATH = Path("data/baseline-resume.json")
+DEFAULT_VOICE_SAMPLES_DIR = Path("data/voice-samples")
+
+
+def _render(materials: TailoredMaterials, pick_folder: Path) -> MaterialFiles:
+    return render_material_files(
+        materials.resume, materials.cover_letter_subject, materials.cover_letter_text, pick_folder,
+    )
+
+
+def _baseline_or_none(baseline_path: Path | None) -> ResumeDocument | None:
+    """The owner's own resume, for naming changed titles; None when it isn't there."""
+    path = baseline_path or DEFAULT_BASELINE_PATH
+    return load_baseline(path) if path.exists() else None
+
+
+def _title_reference(baseline: ResumeDocument | None, resume: ResumeDocument) -> ResumeDocument:
+    """What the resume's titles are compared against for the "Titles used" line.
+
+    Without the owner's baseline there is nothing to compare with, so every
+    title is named: a title must never reach the owner unannounced.
+    """
+    if baseline is not None:
+        return baseline
+    return replace(resume, experience=[replace(entry, title="") for entry in resume.experience])
+
+
 def _render_for_posting(posting: JobPosting, materials: TailoredMaterials, outbox_dir: Path, now: str) -> MaterialFiles:
-    return render_material_files(materials, outbox_folder(outbox_dir, posting, now))
+    return _render(materials, outbox_folder(outbox_dir, posting, now))
 
 
 def _files_for_entry(entry: BacklogEntry, outbox_dir: Path, now: str) -> MaterialFiles:
@@ -609,7 +634,7 @@ def _files_for_entry(entry: BacklogEntry, outbox_dir: Path, now: str) -> Materia
 def _rerender_pending(pending: PendingDecision, materials: TailoredMaterials, outbox_dir: Path, now: str) -> MaterialFiles:
     # A new version in the pick's folder; the PDFs already sent are left untouched.
     if pending.files is not None:
-        return render_material_files(materials, Path(pending.files.resume_pdf).parent.parent)
+        return _render(materials, Path(pending.files.resume_pdf).parent.parent)
     return _render_for_posting(pending.posting, materials, outbox_dir, now)
 
 
@@ -630,6 +655,9 @@ def run_send_step(
     send_file_call: Callable[[str, str], None] | None = None,
     outbox_dir: Path | None = None,
     confirm_call: Callable[[list[str], str], bool | None] | None = None,
+    baseline_path: Path | None = None,
+    voice_samples_dir: Path | None = None,
+    summary_api_call: Callable[[str, str], object] | None = None,
 ) -> None:
     state = load_state(state_path)
     if state.pending is not None:
@@ -647,9 +675,11 @@ def run_send_step(
     top_pick = ranked[0]
     materials = tailor_top_pick(
         top_pick, resume_archive_path, answers_archive_path,
+        baseline_path or DEFAULT_BASELINE_PATH, voice_samples_dir or DEFAULT_VOICE_SAMPLES_DIR,
         resume_api_call=resume_api_call, cover_letter_api_call=cover_letter_api_call,
-        answers_api_call=answers_api_call,
+        answers_api_call=answers_api_call, summary_api_call=summary_api_call,
     )
+    baseline = _baseline_or_none(baseline_path)
 
     rest = ranked[1:]
     queued_offers = [s for s in rest if s.relevance_tier == "strong fit"]
@@ -658,7 +688,7 @@ def run_send_step(
     remaining_pool = [s for s in rest if s.relevance_tier == "worth considering"]
 
     files = _render_for_posting(top_pick.posting, materials, _resolve_outbox_dir(outbox_dir), _utc_iso(now))
-    message = format_decision_message(top_pick, materials) + format_backlog_footer(state.backlog)
+    message = format_decision_message(top_pick, materials, _title_reference(baseline, materials.resume)) + format_backlog_footer(state.backlog)
     text_sent_at = send_materials_message(message, files, recipient, send_call, send_file_call, confirm_call)
     # Stamped when the text went out (not after the file sends and the delivery
     # check), so a quick reply is never older than the decision it answers.
@@ -709,6 +739,9 @@ def run_check_replies_step(
     send_file_call: Callable[[str, str], None] | None = None,
     outbox_dir: Path | None = None,
     confirm_call: Callable[[list[str], str], bool | None] | None = None,
+    baseline_path: Path | None = None,
+    voice_samples_dir: Path | None = None,
+    summary_api_call: Callable[[str, str], object] | None = None,
 ) -> None:
     now = _utc_iso(now)
     state = load_state(state_path)
@@ -727,6 +760,9 @@ def run_check_replies_step(
 
     latest = messages[-1]
     outbox = _resolve_outbox_dir(outbox_dir)
+    baseline = _baseline_or_none(baseline_path)
+    baseline_file = baseline_path or DEFAULT_BASELINE_PATH
+    voice_dir = voice_samples_dir or DEFAULT_VOICE_SAMPLES_DIR
     context = _build_reply_context(state.pending, state.backlog)
     classification = classify_reply(latest["text"], context, api_call=classify_api_call)
     category = classification["category"]
@@ -758,7 +794,7 @@ def run_check_replies_step(
             else:
                 new_backlog = [e for e in state.backlog if e.posting.url != entry.posting.url]
                 files = _files_for_entry(entry, outbox, now)
-                send_materials_message(format_backlog_offer_message_from_entry(entry), files, recipient, send_call, send_file_call, confirm_call)
+                send_materials_message(format_backlog_offer_message_from_entry(entry, _title_reference(baseline, entry.materials.resume)), files, recipient, send_call, send_file_call, confirm_call)
                 state = replace(
                     state,
                     pending=PendingDecision(posting=entry.posting, materials=entry.materials, remaining_pool=[], kind="backlog_offer", sent_at=now, files=files),
@@ -788,14 +824,17 @@ def run_check_replies_step(
                     next_candidate, *rest_pool = pending.remaining_pool
                     # If tailoring fails nothing new was shown, so the rejected
                     # pick stays pending and "reply again" retries the reject.
-                    materials = tailor_top_pick(next_candidate, resume_archive_path, answers_archive_path)
+                    materials = tailor_top_pick(
+                        next_candidate, resume_archive_path, answers_archive_path, baseline_file, voice_dir,
+                        summary_api_call=summary_api_call,
+                    )
                     files = _render_for_posting(next_candidate.posting, materials, outbox, now)
                     # From here the next pick may reach the user's phone: if the
                     # send then fails, an "approve" must not land on the posting
                     # they just rejected.
                     state = replace(state, pending=None)
                     send_materials_message(
-                        format_decision_message(next_candidate, materials) + format_backlog_footer(state.backlog),
+                        format_decision_message(next_candidate, materials, _title_reference(baseline, materials.resume)) + format_backlog_footer(state.backlog),
                         files, recipient, send_call, send_file_call, confirm_call,
                     )
                     state = replace(
@@ -813,22 +852,30 @@ def run_check_replies_step(
                 materials = pending.materials
                 files = pending.files
                 feedback = classification["feedback"]
-                if classification["edit_target"] == "resume":
-                    revised = revise_resume(posting, resume_archive, materials.resume_text, feedback, api_call=revise_resume_api_call)
-                    materials = TailoredMaterials(resume_text=revised, cover_letter_text=materials.cover_letter_text, question_answers=materials.question_answers)
-                    files = _rerender_pending(pending, materials, outbox, now)
-                    send_materials_message(
-                        format_revision_message(posting, materials, classification["edit_target"]),
-                        files, recipient, send_call, send_file_call, confirm_call,
+                target = classification["edit_target"]
+                voice_samples = load_voice_samples(voice_dir)
+                revised_materials = None
+                if target == "resume":
+                    # Without the baseline file, the pending resume itself carries
+                    # the fixed parts (identity, dates, allowed titles).
+                    revised = revise_resume(
+                        posting, baseline or materials.resume, resume_archive, materials.resume, feedback,
+                        api_call=revise_resume_api_call,
                     )
-                elif classification["edit_target"] == "cover_letter":
-                    revised = revise_cover_letter(posting, resume_archive, answers_archive, materials.resume_text, materials.cover_letter_text, feedback, api_call=revise_cover_letter_api_call)
-                    materials = TailoredMaterials(resume_text=materials.resume_text, cover_letter_text=revised, question_answers=materials.question_answers)
-                    files = _rerender_pending(pending, materials, outbox, now)
-                    send_materials_message(
-                        format_revision_message(posting, materials, classification["edit_target"]),
-                        files, recipient, send_call, send_file_call, confirm_call,
+                    revised, resume_notes = fit_resume_to_page(revised, posting, resume_archive, api_call=revise_resume_api_call)
+                    letter_notes = [note for note in materials.layout_notes if note.startswith("cover letter")]
+                    revised_materials = replace(materials, resume=revised, layout_notes=resume_notes + letter_notes)
+                elif target == "cover_letter":
+                    revised = revise_cover_letter(
+                        posting, resume_archive, answers_archive, materials.resume, materials.cover_letter_text,
+                        feedback, voice_samples, api_call=revise_cover_letter_api_call,
                     )
+                    revised, letter_notes = fit_cover_letter_to_page(
+                        revised, materials.cover_letter_subject, materials.resume.name, posting, voice_samples,
+                        api_call=revise_cover_letter_api_call,
+                    )
+                    resume_notes = [note for note in materials.layout_notes if not note.startswith("cover letter")]
+                    revised_materials = replace(materials, cover_letter_text=revised, layout_notes=resume_notes + letter_notes)
                 else:
                     from accio.applications import fetch_application_questions
                     questions = fetch_application_questions(posting)
@@ -842,12 +889,14 @@ def run_check_replies_step(
                             materials.resume_text, materials.cover_letter_text,
                             materials.question_answers, feedback, api_call=revise_answers_api_call,
                         )
-                        materials = TailoredMaterials(resume_text=materials.resume_text, cover_letter_text=materials.cover_letter_text, question_answers=revised)
-                        files = _rerender_pending(pending, materials, outbox, now)
-                        send_materials_message(
-                            format_revision_message(posting, materials, classification["edit_target"]),
-                            files, recipient, send_call, send_file_call, confirm_call,
-                        )
+                        revised_materials = replace(materials, question_answers=revised)
+                if revised_materials is not None:
+                    materials = with_attention_summary(revised_materials, api_call=summary_api_call)
+                    files = _rerender_pending(pending, materials, outbox, now)
+                    send_materials_message(
+                        format_revision_message(posting, materials, target, _title_reference(baseline, materials.resume)),
+                        files, recipient, send_call, send_file_call, confirm_call,
+                    )
                 state = replace(state, pending=replace(pending, materials=materials, files=files))
 
             else:
@@ -866,7 +915,7 @@ def run_check_replies_step(
                 if promoted is not None:
                     new_backlog = [e for e in state.backlog if e.posting.url != promoted.posting.url]
                     files = _files_for_entry(promoted, outbox, now)
-                    send_materials_message(format_backlog_offer_message_from_entry(promoted), files, recipient, send_call, send_file_call, confirm_call)
+                    send_materials_message(format_backlog_offer_message_from_entry(promoted, _title_reference(baseline, promoted.materials.resume)), files, recipient, send_call, send_file_call, confirm_call)
                     state = replace(
                         state,
                         pending=PendingDecision(posting=promoted.posting, materials=promoted.materials, remaining_pool=[], kind="backlog_offer", sent_at=now, files=files),
@@ -879,12 +928,12 @@ def run_check_replies_step(
             if state.pending is None and state.queued_offers:
                 next_offer, *rest = state.queued_offers
                 offer_materials = tailor_top_pick(
-                    next_offer, resume_archive_path, answers_archive_path,
+                    next_offer, resume_archive_path, answers_archive_path, baseline_file, voice_dir,
                     resume_api_call=promote_resume_api_call, cover_letter_api_call=promote_cover_letter_api_call,
-                    answers_api_call=promote_answers_api_call,
+                    answers_api_call=promote_answers_api_call, summary_api_call=summary_api_call,
                 )
                 files = _render_for_posting(next_offer.posting, offer_materials, outbox, now)
-                send_materials_message(format_backlog_offer_message(next_offer, offer_materials), files, recipient, send_call, send_file_call, confirm_call)
+                send_materials_message(format_backlog_offer_message(next_offer, offer_materials, _title_reference(baseline, offer_materials.resume)), files, recipient, send_call, send_file_call, confirm_call)
                 state = replace(
                     state,
                     pending=PendingDecision(posting=next_offer.posting, materials=offer_materials, remaining_pool=[], kind="backlog_offer", sent_at=now, files=files),
@@ -915,6 +964,8 @@ def main() -> None:
     parser.add_argument("--resume-archive", type=Path, default=Path("data/repository-resume.md"))
     parser.add_argument("--answers-archive", type=Path, default=Path("data/repository-application-answers.md"))
     parser.add_argument("--state", type=Path, default=Path("data/messaging_state.json"))
+    parser.add_argument("--baseline", type=Path, default=None, help="Your current resume as data (default: data/baseline-resume.json)")
+    parser.add_argument("--voice-samples", type=Path, default=None, help="Folder of your own writing (default: data/voice-samples)")
     parser.add_argument(
         "--outbox", type=Path, default=None,
         help="Folder for outgoing PDFs (default: ~/Pictures/accio-outbox; Messages only delivers from under ~/Pictures)",
@@ -930,9 +981,13 @@ def main() -> None:
         run_send_step(
             args.targets, args.log, args.profile, args.resume_archive, args.answers_archive,
             args.state, recipient, outbox_dir=args.outbox,
+            baseline_path=args.baseline, voice_samples_dir=args.voice_samples,
         )
     else:
-        run_check_replies_step(args.state, args.resume_archive, args.answers_archive, recipient, outbox_dir=args.outbox)
+        run_check_replies_step(
+            args.state, args.resume_archive, args.answers_archive, recipient, outbox_dir=args.outbox,
+            baseline_path=args.baseline, voice_samples_dir=args.voice_samples,
+        )
 
 
 if __name__ == "__main__":
