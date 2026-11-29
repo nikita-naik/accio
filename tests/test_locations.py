@@ -62,6 +62,9 @@ def test_uk_locations_are_preferred(location):
         "Remote",
         # A non-US option keeps a posting that also lists US places.
         "Toronto, Canada; Remote - US",
+        "Chicago, Toronto",
+        "Toronto or Chicago",
+        "Remote in the US, Chicago, Toronto",
     ],
 )
 def test_non_us_and_unrecognised_locations_are_neutral(location):
@@ -107,6 +110,13 @@ def test_nyc_and_san_francisco_are_low_priority(location):
         "Chicago",
         "Remote - Georgia",
         "Remote (US)",
+        # Seen on real boards: a remote qualifier is not a non-US option.
+        "Remote-Friendly (Travel-Required) |  Washington, DC",
+        "Chicago, Remote",
+        "Tysons",
+        # "OR" is Oregon, not a separator.
+        "Salem, OR",
+        "Salem, OR or Remote",
     ],
 )
 def test_other_us_locations_are_excluded(location):

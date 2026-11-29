@@ -64,6 +64,7 @@ US_PLACES = (
     "cleveland", "cincinnati", "indianapolis", "milwaukee", "st. louis",
     "st louis", "kansas city", "new orleans", "honolulu", "brooklyn",
     "manhattan", "jersey city", "hoboken", "arlington", "reston", "mclean",
+    "tysons",
     "bay area", "silicon valley", "pacific northwest", "midwest",
 )
 
@@ -99,10 +100,16 @@ _FOREIGN_QUALIFIER = re.compile(
 # "Remote - New York" is a remote role in the state, not a place in the city.
 _REMOTE_PREFIX = re.compile(r"\bremote\s*[-–—:,(]?\s*$")
 
-# Segments that say nothing about where the role is.
-_VAGUE_SEGMENTS = {"", "remote", "hybrid", "anywhere", "na", "n a", "onsite", "on site", "in office", "flexible"}
+# Segments made only of these words say nothing about where the role is
+# ("Remote", "N/A", "Remote-Friendly (Travel-Required)").
+_VAGUE_WORDS = {
+    "remote", "hybrid", "friendly", "travel", "required", "anywhere", "n", "a",
+    "na", "onsite", "on", "site", "in", "office", "flexible", "first",
+    "optional", "work", "from", "home", "wfh", "or", "and",
+}
 
-_SEGMENT_SEPARATORS = re.compile(r"\s*[;|/\n]\s*")
+# " or " / " Or " separate places; uppercase "OR" is Oregon ("Salem, OR").
+_SEGMENT_SEPARATORS = re.compile(r"\s*[;|/\n]\s*|\s+(?:or|Or)\s+")
 
 _SUPPORTED_EXCLUDE_COUNTRIES = {
     "united states": "united states",
@@ -124,8 +131,15 @@ def _is_us_segment(segment: str) -> bool:
 
 
 def _is_vague(segment: str) -> bool:
-    letters = re.sub(r"[^a-z]+", " ", segment.casefold()).strip()
-    return letters in _VAGUE_SEGMENTS
+    return set(re.findall(r"[a-z]+", segment.casefold())) <= _VAGUE_WORDS
+
+
+def _offers_non_us_place(segment: str) -> bool:
+    """A segment that is concrete and not US, or that names a well-known
+    non-US place alongside US ones in a comma list ("Chicago, Toronto")."""
+    if _NON_US_HINTS.search(segment.casefold()):
+        return True
+    return not _is_us_segment(segment) and not _is_vague(segment)
 
 
 # --- The owner's rules -------------------------------------------------------
@@ -179,11 +193,12 @@ def _names_low_priority_place(segment: str, terms: list[str]) -> bool:
 def classify_location(location: str | None, rules: LocationRules | None) -> str:
     """Return PREFERRED, NEUTRAL, LOW_PRIORITY or EXCLUDED for a location.
 
-    A multi-location string is split on ';', '|', '/' and newlines. Any
-    preferred place wins; otherwise any low-priority place named as a place
-    (not "Remote - <term>"); otherwise the posting is excluded when it names
-    the excluded country and offers nothing else concrete (only other US
-    places or vague segments such as "Remote").
+    A multi-location string is split on ';', '|', '/', newlines and " or ".
+    Any preferred place wins; otherwise any low-priority place named as a
+    place (not "Remote - <term>"); otherwise the posting is excluded when it
+    names the excluded country and offers nothing else concrete (only other
+    US places or vague segments such as "Remote"). A well-known non-US city
+    in a comma list ("Chicago, Toronto") counts as something else concrete.
     """
     if rules is None:
         return NEUTRAL
@@ -193,9 +208,8 @@ def classify_location(location: str | None, rules: LocationRules | None) -> str:
     if any(_names_low_priority_place(segment, rules.low_priority) for segment in segments):
         return LOW_PRIORITY
     if rules.exclude_country is not None:
-        us_segments = [segment for segment in segments if _is_us_segment(segment)]
-        if us_segments and all(
-            _is_us_segment(segment) or _is_vague(segment) for segment in segments
+        if any(_is_us_segment(segment) for segment in segments) and not any(
+            _offers_non_us_place(segment) for segment in segments
         ):
             return EXCLUDED
     return NEUTRAL
