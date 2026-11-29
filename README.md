@@ -82,12 +82,6 @@ education, because those come straight from my record. Everything it
 returns goes through a guard that rejects an edit if it moves an
 achievement to a different job, empties a section, or drops a gap marker.
 
-**Titles come from a list I wrote.** Some of my roles had more than one
-accurate title: the official one, and the one that describes the work. For
-each role I've recorded the titles I'd stand behind, and Accio picks the
-best fit for the posting. It can't write a new one. The approval message
-tells me which title it used.
-
 **I measure the layout.** Telling a model to "keep it to one page" doesn't
 work, because the model can't see the page. So the layout engine wraps the
 text itself and reports exactly what's wrong: the page runs over by twelve
