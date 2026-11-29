@@ -8,7 +8,7 @@ me both for a yes or no. It works from a canon of my experience that I
 wrote myself, so it can only say things that are true. It never hits
 submit.
 
-A good application takes me about an hour, and most of that hour is work a
+A good application takes me a few hours, and most of that time is work a
 machine does well: finding the role, reading the description, and reshaping
 things I've already written. Two parts I keep for myself: deciding what's
 true about me, and deciding what goes out under my name. Everything in the
