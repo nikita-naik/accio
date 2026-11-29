@@ -1,203 +1,109 @@
 # Accio
 
-A personal job-search agent that runs on your own Mac. Each day it finds open
-roles at the companies you care about, ranks them, reads the most promising
-descriptions, tailors a one-page resume and a cover letter for the best one,
-and texts them to you for approval. Nothing is ever submitted to an employer
-without you: the approval step exists so that a person signs off on every
-application.
+Accio is a job-search agent I built for my own search. It finds roles worth
+applying to, drafts a tailored resume and cover letter for the best one, and
+sends them to me for approval. It never submits anything on its own.
 
-Originally prototyped under the name "Erised."
+I built it because a careful application takes me about an hour, most of it
+spent on work a system can do well: finding the role, reading the
+description, and reshaping material I have already written. What a system
+should not do is decide what is true about me or send something I have not
+read. The design follows from that split.
 
-## What it does today
+## Two rules the design is built on
 
-1. **Sources** open roles from each target company's public job board
-   (Greenhouse, Lever or Ashby).
-2. **Removes** roles you have already applied to, using your application log.
-3. **Ranks** what is left by title, role keywords, location priority and how
-   recently the role was posted.
-4. **Merges** the same role posted in several cities into one, and picks the
-   top 80 distinct roles with at most 10 from any one company.
-5. **Reads** those 80 descriptions with an LLM, which rates each one *strong
-   fit*, *worth considering* or *not a fit* against your profile.
-6. **Tailors** the best role that was rated strong fit or worth considering:
-   a resume edited from your own current resume and laid out on exactly one
-   page, a one-page cover letter in your voice, and drafted answers to the
-   posting's essay questions.
-7. **Texts you** a short summary with `resume.pdf` and `cover_letter.pdf`
-   attached, and acts on your reply: approve, reject, ask for an edit, or
-   hold the role for later.
+**A person approves every application.** The only way anything leaves the
+system is a message to me with the documents attached, and nothing happens
+until I reply. Automating submission before the approval step was reliable
+would have been building the risky part first.
 
-It does **not** submit applications. Approving records the decision and the
-exact PDFs you approved, for a submission step that is not built yet.
+**It never claims what it cannot support.** Every statement in a draft has
+to come from a record of my real experience. Where a role asks for
+something that record does not contain, the draft carries a visible
+`[GAP: ...]` marker instead of a plausible sentence, and the approval
+message tells me how many there are and what they are about. A draft with
+gaps is a prompt for me to decide, not something ready to send.
 
-## How the pieces work
+## How it works
 
-**Ranking.** Each posting gets one credit for being the kind of role you
-want (a title on your list is worth more than a department match), one
-credit for the strongest role keyword left in the title, a location
-adjustment, and a freshness score: +3 for roles up to 3 days old, +1.5 up to
-a week, 0 up to two weeks, and -1.5 after that. Undated postings are
-neutral. Words are credited once: a "Solutions Architect" in a "Solutions"
-department is not rewarded three times for the same idea.
+1. **Source.** Read open roles from each target company's public job board.
+2. **Rank.** Score every role on title, location, and how recently it was
+   posted, then merge the same role across cities and cap how many can come
+   from one company.
+3. **Read.** A model reads the top 80 descriptions and rates each one
+   against a written profile of what I am looking for. Titles alone cannot
+   separate a customer-facing role from a similarly named engineering one.
+4. **Tailor.** Edit my current resume for the best-rated role, fit it to
+   one page, and write a one-page cover letter.
+5. **Approve.** Text me a short summary with both PDFs. I reply in plain
+   words to approve, reject, ask for a change, or hold the role for later.
 
-**Location rules.** An optional `location_rules` section in `targets.yaml`
-says where you want to work. Places you list as `preferred` get a bonus
-(default +5), places listed as `low_priority` get a penalty (default 5), and
-anywhere else in the `exclude_country` is dropped. Only `United States` is
-supported as that country; recognising a US location (states,
-abbreviations, common cities, "Remote - <state>") is built into
-`locations.py`. A posting that lists several places counts as preferred if
-any of them is. A remote role is not treated as being in a city: "Remote -
-New York" is not New York City. Without this section every location ranks
-equally.
+On a typical day that is roughly 7,000 distinct roles in, 80 descriptions
+read, and one application in front of me.
 
-**Reading descriptions.** Titles alone cannot tell a customer-facing role
-from a similarly named engineering one, so the top 80 roles are read by
-Claude in four calls of 20. If a call fails, that batch stays unjudged and
-the others keep their ratings. Roles are then ordered by rating, with
-unjudged roles last. Only a role rated strong fit or worth considering can
-be tailored; if none qualifies you get one text saying so, and nothing else
-happens that day.
+## Decisions I would defend
 
-**The resume.** It is never written from scratch. Tailoring starts from
-your own current resume, held as structured data in
-`data/baseline-resume.json`, and edits it for the role: rewording,
-reordering and dropping bullets, and choosing a job title for each role from
-the variants you allow. Employers, dates and education are never changed. It
-is laid out on one A4 page in a fixed format (centred name and contact line,
-TL;DR, Key Skills, Work Experience with dates on the right, Education).
-After layout, the code reports any overflow past one page and any bullet
-whose last line is mostly empty, and sends those back to the model to fix,
-for up to three rounds. Text never goes below 10pt. A fix round can change
-only the lines that were flagged, can never remove a gap, and cannot lose
-the resume already in hand if a call fails.
+**The model edits; code enforces.** The resume is structured data. The
+model may reword, reorder and cut, but employers, dates and education come
+from my own record and are not in its hands. Its output passes through a
+guard that rejects an edit which moves an achievement to a different role,
+empties a section, or drops a gap marker.
 
-**The cover letter.** One page, same font, written in your voice from the
-samples of your own writing in `data/voice-samples/`.
+**Layout is measured, not requested.** Asking a model to "keep it to one
+page" does not work, because it cannot see the page. The layout engine
+wraps the text itself, so the same code that draws a line can report that
+the page overflows by twelve lines, or that a bullet ends with two words on
+a line of its own. Those facts go back to the model as specific problems to
+fix, for a bounded number of rounds. A failed round never costs the version
+already in hand.
 
-**Gaps.** Everything is drawn from your archives. Where a role needs
-something they do not support, a `[GAP: ...]` marker appears in red in the
-PDF instead of an invented claim. Requirements with no place on the page,
-such as relocation or work authorisation, are counted too. The message
-gives the number of gaps and a one- or two-sentence summary.
+**Failures have to be loud.** The quiet ones were the dangerous ones:
 
-**The message.** Role, company, location (and other cities the role is open
-in), link, why it was picked, the gap summary, any job title that differs
-from your own resume, how to reply, and the two attachments. After sending,
-Accio checks the Messages database to confirm the attachments were
-delivered and warns you if it cannot confirm it.
+- Messages accepted a scripted attachment and never delivered it, with no
+  error. The tool now stores files where Messages can read them, confirms
+  delivery afterwards, and tells me when it cannot confirm.
+- A review found that reply times were compared in two different time
+  zones, so one reply would have been acted on again at every check. It was
+  caught by simulating consecutive checks, which no unit test had done.
+- When a message is sent but the next step fails, the reply is still marked
+  as handled and I am told once, so nothing repeats.
 
-**Replies.** `check-replies` reads your reply and classifies it. *Approve*
-records the decision. *Reject* tailors and sends the next-best role from
-that day. An *edit request* regenerates the material, refits it to the
-page, and resends both PDFs as a new version; files already sent are never
-overwritten. *Hold* puts a role in your backlog, and naming a backlog role
-brings it back. Anything unclear gets a clarifying question, not a guess.
+**Tests cannot touch the real world.** No test can reach the network, the
+model, the messaging app or my files. That is enforced in one place, not
+left to each test, and every block has a test proving it fires.
 
-## Setup
+## How it was built
 
-    pip install -e ".[dev]"
-    python -m pytest
+I built Accio by directing coding agents through the same cycle for every
+change: a written design, a plan, a test-first build, and then a review by
+a fresh agent that had not seen the work. The review step earned its place.
+It found the time-zone bug above, a way for the layout loop to delete a gap
+in order to tidy a line, and a font defect that spaced dates unevenly. Each
+finding was reproduced with a failing test before it was fixed.
 
-Requires macOS (it sends through Messages.app and uses the bundled Manrope
-font) and Python 3.11 or later.
+The designs and plans are in `docs/superpowers/`. The suite has 557 tests.
 
-Real data lives in `data/`, which is gitignored. Copy each file from
-`data/.example/` and replace the placeholders:
+## Honest limits
 
-| File | What it holds |
-|---|---|
-| `targets.yaml` | Companies (with their Greenhouse token, Lever slug or Ashby slug), titles, departments, locations, and the optional `location_rules` |
-| `applications_log.csv` | Roles you have already applied to |
-| `relevance_profile.md` | What you are looking for, read by the model when it rates descriptions |
-| `repository-resume.md` | Everything true about your career; the source for tailoring |
-| `repository-application-answers.md` | Answers you have given to application questions before |
-| `baseline-resume.json` | Your current resume as structured data, with the job titles you allow per role |
-| `voice-samples/` | One or more `.md` or `.txt` files of your own writing |
+- It reads three job-board services. Companies that run their own careers
+  site are not covered.
+- It drafts answers to free-text application questions only, not dropdowns
+  or uploads.
+- It handles one pending decision at a time.
+- Each stage has been run against real postings and real messages, but the
+  whole chain has not yet been run end to end on the current code.
+- Nothing is submitted. That step is deliberately not built.
 
-Then create `.env` in the repository root:
+## What comes next
 
-    ANTHROPIC_API_KEY=...
-    ACCIO_RECIPIENT_HANDLE=you@example.com
+Filling in the application form and stopping before the final click, so the
+last action is still mine. Then a way to answer a recurring gap once instead
+of every day, and tracking outcomes so I can tell whether the tailoring is
+helping.
 
-`ACCIO_RECIPIENT_HANDLE` is the phone number (in `+15551234567` form) or
-email address your iMessages come from. Replies are only read from that
-handle.
+## Running it
 
-For the approval loop you also need Messages.app signed in on this Mac, and
-Full Disk Access for the terminal that runs `check-replies`, since replies
-are read from the Messages database.
-
-## Usage
-
-Rank today's roles and print the top pick's materials, without messaging
-anyone:
-
-    python -m accio.pipeline
-
-The approval loop:
-
-    python -m accio.messaging send
-    python -m accio.messaging check-replies
-
-`send` does nothing while an earlier decision is still waiting for your
-reply. `check-replies` is meant to be run every few minutes.
-
-Options shared by both commands, each defaulting to a file in `data/`:
-`--targets`, `--log`, `--profile`, `--resume-archive`, `--answers-archive`,
-`--baseline`, `--voice-samples`. The pipeline also takes `--top N` (how many
-ranked roles to print, default 5). The messaging command also takes:
-
-- `--state` (default `data/messaging_state.json`): the pending decision,
-  backlog and approvals.
-- `--outbox` (default `~/Pictures/accio-outbox/`): where PDFs are written,
-  one versioned folder per pick. Keep it under `~/Pictures`: Messages
-  silently drops scripted attachments sent from folders it cannot read,
-  including this repository's `data/` folder.
-
-## Project layout
-
-- `src/accio/sourcing/`: one reader per job-board service.
-- `src/accio/`: `config.py`, `models.py`, `applications_log.py`, `dedup.py`,
-  `locations.py` (location rules), `scoring.py`, `shortlist.py` (merging
-  and the per-company cap), `relevance.py` (reading descriptions),
-  `applications.py` (a posting's application questions), `resume_model.py`
-  (the structured resume), `tailoring.py`, `pdf_render.py` (page layout),
-  `messaging.py` and `messaging_state.py` (the approval loop and its saved
-  state), `pipeline.py` (the ranking command).
-- `src/accio/fonts/`: Manrope, under the SIL Open Font License, with its
-  licence. The slanted variant used for dates is generated by
-  `scripts/build_fonts.py`.
-- `tests/`: one test file per module. No test can reach the network, the
-  model API, Messages.app, the Messages database or your `~/Pictures`
-  folder; `tests/conftest.py` blocks each of them.
-- `data/.example/`: placeholder versions of every data file.
-- `docs/superpowers/specs/` and `docs/superpowers/plans/`: the design and
-  build plan for each piece.
-
-## Known limits
-
-- **Job boards.** Only Greenhouse, Lever and Ashby are read. Companies that
-  run their own careers site, or use another service such as Workable, are
-  not covered.
-- **Structured application fields** (dropdowns, checkboxes, uploads) are
-  not fetched; only free-text questions are answered.
-- **One pick at a time.** A single decision is pending at once; other
-  strong fits from the same day are offered one after another.
-- **Saved state from before the structured resume** cannot be read. The
-  error names the file to move aside.
-- **Location detection** is rule-based and misses unusual spellings.
-- **Not yet proven end to end.** Sourcing, ranking, tailoring and sending
-  have each been run for real, but not all together on the current code.
-
-## What's next
-
-1. A daily digest: several picks in one message, approved or rejected
-   together.
-2. Assisted submission: Accio fills in the application form and leaves the
-   final check and click to you.
-3. A place to answer recurring gaps once, so they stop reappearing.
-4. Outreach drafts for the best one or two roles a day.
-5. Outcome tracking in the application log.
-6. Readers for more job boards.
+Accio runs on macOS with Python 3.11 or later. Setup, commands and a
+description of each stage are in [docs/USAGE.md](docs/USAGE.md). All
+personal data lives in a folder that is never committed; the repository
+ships placeholder versions of every file.
