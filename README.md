@@ -25,15 +25,39 @@ matching can't tell a genuinely matching customer-facing role (e.g.
 "Applied AI Engineer, Commercial") from a superficially similar but
 irrelevant one (e.g. "Staff+ Software Engineer, Deployment"), so after
 keyword ranking, an LLM (Claude, via the `anthropic` package) reads each of
-the top 20 shortlisted postings' actual descriptions against your
-relevance profile, tiers each one **strong fit / worth considering / not a
-fit** with a one-line reason, and reorders the shortlist by tier (ties
-broken by keyword score). Requires the `ANTHROPIC_API_KEY` environment
-variable; if it's missing, the profile file is missing, or the API call
-fails, the pipeline logs a warning and falls back to the keyword-ranked
-order. See
+the top 40 shortlisted roles' actual descriptions against your
+relevance profile, in two calls of 20, tiers each one **strong fit / worth
+considering / not a fit** with a one-line reason, and reorders the
+shortlist by tier across both calls (ties broken by keyword score; roles
+left unjudged come last). Requires the `ANTHROPIC_API_KEY` environment
+variable; if it's missing, the profile file is missing, or an API call
+fails, the pipeline logs a warning and that batch falls back to the
+keyword-ranked order while the other batch keeps its judgments. See
 `docs/superpowers/specs/2026-11-28-description-relevance-scoring-design.md`
 and `docs/superpowers/plans/2026-11-28-description-relevance-scoring.md`.
+
+**Location priority and the shortlist.** An optional `location_rules`
+section in `targets.yaml` sets where you want to work: postings in a
+`preferred` place get a bonus (`preferred_bonus`, default +5), postings in a
+`low_priority` place a penalty (`low_priority_penalty`, default 5,
+subtracted), and postings elsewhere in the `exclude_country` (only
+`United States` is supported) are dropped. Everything else is unchanged.
+A multi-location posting counts as preferred if any of its places is;
+otherwise as low priority if it names a low-priority place (a
+"Remote - New York" role is not a place in New York); otherwise it is
+excluded only if every place it lists is in the excluded country (vague
+entries like "Remote" don't save it). How to recognise a US location
+(states, abbreviations, common cities, "Remote - <state>") is built into
+`locations.py`; your terms live in the targets file. The bonus and penalty
+are sized to matter, since keyword scores near the cut sit within a point
+or two of each other. Without `location_rules`, location scoring is as
+before (only the flat +1 for a `locations` match).
+
+Before relevance scoring, the same role posted in several cities (same
+company and title, ignoring case and extra spaces) is merged into one: the
+best-placed posting is kept and the others' locations are recorded in its
+`other_locations`. The 40 roles that get read include at most 10 from any
+one company.
 
 **Tailoring is built.** For the day's top-ranked posting, the pipeline
 generates a tailored resume, a cover letter consistent with it, and drafted
@@ -68,7 +92,9 @@ extra pick goes into your backlog). Nothing is submitted. See
 
 - `src/accio/` — the package: `config.py`, `models.py`,
   `sourcing/` (`greenhouse.py`, `lever.py`, `ashby.py`), `applications_log.py`,
-  `dedup.py`, `scoring.py`, `relevance.py`, `applications.py` (fetches a
+  `dedup.py`, `locations.py` (location priority rules), `scoring.py`,
+  `shortlist.py` (merging same-role postings, the per-company cap),
+  `relevance.py`, `applications.py` (fetches a
   posting's real application questions), `tailoring.py` (resume, cover
   letter, and essay-answer generation), `pipeline.py` (CLI entry point),
   `pdf_render.py` (resume and cover-letter PDFs), `messaging.py` and

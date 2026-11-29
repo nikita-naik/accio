@@ -19,3 +19,20 @@ departments:
   - Solutions
   - GTM
 minimum_compensation: 150000
+# Optional. Leave this section out to rank every location equally.
+location_rules:
+  # Any posting naming one of these places gets preferred_bonus added.
+  # "Remote - <country>" counts when the country is listed.
+  preferred:
+    - Springfield
+    - Exampleland
+  # Postings naming one of these places (not "Remote - <place>") keep their
+  # place but get low_priority_penalty subtracted.
+  low_priority:
+    - Gotham
+    - Metropolis
+  # Postings anywhere else in this country are dropped. Only
+  # "United States" is supported.
+  exclude_country: United States
+  preferred_bonus: 5
+  low_priority_penalty: 5

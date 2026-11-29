@@ -129,3 +129,13 @@ def test_load_targets_rejects_malformed_location_rules(tmp_path: Path, block):
 
     with pytest.raises(ConfigError):
         load_targets(config_path)
+
+
+def test_example_targets_file_loads_with_location_rules():
+    example = Path(__file__).resolve().parent.parent / "data" / ".example" / "targets.yaml"
+
+    rules = load_targets(example).location_rules
+
+    assert rules is not None
+    assert rules.exclude_country == "United States"
+    assert rules.preferred_bonus == 5.0
