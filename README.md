@@ -68,8 +68,9 @@ Reply: approve / reject / or tell me what to change
 Attached: resume.pdf and cover_letter.pdf. If they're missing, tell me.
 ```
 
-And the resume that comes with it. The red marker sits where a made-up
-claim would otherwise have gone ([PDF](docs/examples/sample-resume.pdf)):
+And the resume that comes with it. This one is shortened for illustration;
+a real one fills the page. The red marker sits where a made-up claim would
+otherwise have gone ([PDF](docs/examples/sample-resume.pdf)):
 
 ![Sample one-page resume with a gap marker](docs/examples/sample-resume.png)
 
