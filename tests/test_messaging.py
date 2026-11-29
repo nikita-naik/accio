@@ -2669,3 +2669,25 @@ def test_send_step_names_every_title_when_the_baseline_file_is_missing(tmp_path,
 def test_defaults_for_owner_files_are_redirected_in_tests():
     assert not messaging.DEFAULT_BASELINE_PATH.exists() and not messaging.DEFAULT_VOICE_SAMPLES_DIR.exists()
     assert "data" not in messaging.DEFAULT_BASELINE_PATH.parts[:1]
+
+
+def test_message_lists_other_cities_for_a_merged_role():
+    posting = replace(_posting(), other_locations=("Amsterdam", "Munich"))
+    scored = replace(_scored(), posting=posting)
+    message = format_decision_message(scored, _materials())
+    assert "Anthropic · London\nAlso in: Amsterdam, Munich\nhttps://example.com/1" in message
+
+
+def test_message_caps_the_other_cities_it_lists():
+    posting = replace(_posting(), other_locations=tuple(f"City {i}" for i in range(8)))
+    message = format_decision_message(replace(_scored(), posting=posting), _materials())
+    assert "Also in: City 0, City 1, City 2, City 3, City 4 and 3 more\n" in message
+
+
+def test_message_has_no_also_in_line_for_a_single_location():
+    assert "Also in" not in format_decision_message(_scored(), _materials())
+
+
+def test_backlog_offer_from_entry_lists_other_cities():
+    entry = BacklogEntry(posting=replace(_posting("Role B"), other_locations=("Paris",)), materials=_materials(), added_at="2026-11-28T09:00:00+00:00")
+    assert "Also in: Paris\n" in format_backlog_offer_message_from_entry(entry)

@@ -403,8 +403,19 @@ _ATTACHMENTS_LINE = "Attached: resume.pdf and cover_letter.pdf. If they're missi
 _EDIT_TARGET_NAMES = {"resume": "resume", "cover_letter": "cover letter", "answers": "answers"}
 
 
+_OTHER_LOCATIONS_SHOWN = 5
+
+
 def _posting_block(first_line_label: str, posting: JobPosting) -> str:
-    return f"{first_line_label}: {posting.title}\n{posting.company} · {posting.location}\n{posting.url}"
+    lines = [f"{first_line_label}: {posting.title}", f"{posting.company} · {posting.location}"]
+    # A role open in several cities is one opportunity: say where else it is.
+    others = list(posting.other_locations)
+    if others:
+        shown = ", ".join(others[:_OTHER_LOCATIONS_SHOWN])
+        hidden = len(others) - _OTHER_LOCATIONS_SHOWN
+        lines.append(f"Also in: {shown}" + (f" and {hidden} more" if hidden > 0 else ""))
+    lines.append(posting.url)
+    return "\n".join(lines)
 
 
 def _why_block(scored: ScoredPosting) -> str | None:
