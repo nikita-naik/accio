@@ -1,0 +1,38 @@
+{
+  "name": "Jane Doe",
+  "link": "https://www.linkedin.com/in/example/",
+  "contact": ["jane@example.com", "+1 (555) 010-0100"],
+  "tldr": "Replace this with your own two- or three-sentence summary. Tailoring rewrites it for each role, using only what your resume and archives support.",
+  "skills": [
+    {"label": "Engagement Ownership", "text": "discovery workshops, scoping, business cases, stakeholder mapping"},
+    {"label": "Technical Build", "text": "Python, SQL, data pipelines, demos and prototypes"}
+  ],
+  "experience": [
+    {
+      "heading": "Example Co",
+      "title": "Analytics Lead",
+      "title_options": ["Analytics Lead", "Solutions Lead"],
+      "date_lines": ["New York City, Jan 2024 — Present"],
+      "bullets": [
+        "Replace with a real achievement, with a number in it where you have one",
+        "Tailoring may reorder, rewrite or drop bullets, and pick a title from title_options"
+      ]
+    },
+    {
+      "heading": "Previous Co",
+      "title": "Analyst",
+      "title_options": ["Analyst"],
+      "date_lines": ["London, Sep 2020 — Dec 2023"],
+      "bullets": ["Replace with a real achievement"]
+    }
+  ],
+  "education": [
+    {
+      "heading": "Example University",
+      "title": "BSc Economics",
+      "title_options": ["BSc Economics"],
+      "date_lines": ["United Kingdom, Oct 2016 — Jun 2019"],
+      "bullets": []
+    }
+  ]
+}
