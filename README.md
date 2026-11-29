@@ -129,9 +129,8 @@ tests.
 ## What comes next
 
 Filling in the application form and stopping before the final click, so the
-last action is still mine. Then a way to answer a recurring gap once instead
-of every day, and tracking outcomes so I can tell whether the tailoring is
-helping.
+last action is still mine. Then a daily digest in place of one message per
+role, and tracking outcomes so I can tell whether the tailoring is helping.
 
 ## Running it
 
