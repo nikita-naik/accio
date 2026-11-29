@@ -124,8 +124,6 @@ tests.
 - It drafts answers to free-text application questions only. No dropdowns,
   no uploads.
 - It handles one pending decision at a time.
-- I've run it end to end for real, from sourcing through to a recorded
-  approval, but I still start each command by hand. Nothing is scheduled.
 - It doesn't submit anything. I haven't built that step, on purpose.
 
 ## What's next
