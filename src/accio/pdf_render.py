@@ -85,6 +85,8 @@ class LayoutReport:
     pages: int
     body_size: float
     short_lines: list[ShortLine]
+    # Lines that fall beyond the first page: how much has to go to fit one page.
+    overflow_lines: int = 0
 
 
 def find_gaps(text: str) -> list[str]:
@@ -164,6 +166,13 @@ def measure_text(text: str, body_size: float = RESUME_BODY_SIZE, style: str = ""
     return pdf.get_string_width(text)
 
 
+def resume_line_capacity(section: str, body_size: float = RESUME_BODY_SIZE) -> int:
+    """Roughly how many characters fit on one line of a resume item."""
+    width = _measuring_pdf().w - 2 * RESUME_MARGIN - (0 if section == "tldr" else BULLET_TEXT_INDENT)
+    sample = "the quick brown fox jumps over the lazy dog, 120+ accounts in 10 markets"
+    return int(width / (measure_text(sample, body_size) / len(sample)))
+
+
 def _pieces(text: str, style: str) -> list[_Piece]:
     """Split text into plain pieces and red, bold attention markers."""
     pieces: list[_Piece] = []
@@ -234,6 +243,7 @@ class _Canvas:
         self.page_height = self.pdf.h
         self.width = self.page_width - 2 * margin
         self.pages = 1
+        self.overflow_lines = 0
         self.y = margin
         if draw:
             self.pdf.add_page()
@@ -280,6 +290,8 @@ class _Canvas:
             segments = _segments(line)
             line_width = self._width(segments, size)
             self._ensure_room(line_height)
+            if self.pages > 1:
+                self.overflow_lines += 1
             if self.draw:
                 cursor = x + {"L": 0.0, "C": (width - line_width) / 2, "R": width - line_width}[align]
                 for text, style, attention in segments:
@@ -365,7 +377,7 @@ def layout_resume(doc: ResumeDocument, body_size: float = RESUME_BODY_SIZE, path
 
     if path is not None:
         canvas.save(path)
-    return LayoutReport(pages=canvas.pages, body_size=body_size, short_lines=short)
+    return LayoutReport(pages=canvas.pages, body_size=body_size, short_lines=short, overflow_lines=canvas.overflow_lines)
 
 
 def _sizes(start: float, floor: float) -> list[float]:
@@ -406,7 +418,7 @@ def layout_cover_letter(
 
     if path is not None:
         canvas.save(path)
-    return LayoutReport(pages=canvas.pages, body_size=body_size, short_lines=[])
+    return LayoutReport(pages=canvas.pages, body_size=body_size, short_lines=[], overflow_lines=canvas.overflow_lines)
 
 
 def fit_cover_letter(subject: str, body: str, name: str, path: Path | None = None) -> LayoutReport:

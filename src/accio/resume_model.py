@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -31,6 +31,9 @@ class ResumeDocument:
     skills: list[SkillLine]
     experience: list[ResumeEntry]
     education: list[ResumeEntry]
+    # What the role requires that has no place on the page (location, work
+    # authorisation, a language): counted and summarised, never printed.
+    unplaced_gaps: list[str] = field(default_factory=list)
 
 
 def _entry_to_dict(entry: ResumeEntry) -> dict:
@@ -62,6 +65,7 @@ def resume_to_dict(doc: ResumeDocument) -> dict:
         "skills": [{"label": skill.label, "text": skill.text} for skill in doc.skills],
         "experience": [_entry_to_dict(entry) for entry in doc.experience],
         "education": [_entry_to_dict(entry) for entry in doc.education],
+        "unplaced_gaps": list(doc.unplaced_gaps),
     }
 
 
@@ -74,6 +78,7 @@ def resume_from_dict(data: dict) -> ResumeDocument:
         skills=[SkillLine(label=skill["label"], text=skill["text"]) for skill in data["skills"]],
         experience=[_entry_from_dict(entry) for entry in data["experience"]],
         education=[_entry_from_dict(entry) for entry in data["education"]],
+        unplaced_gaps=list(data.get("unplaced_gaps", [])),
     )
 
 

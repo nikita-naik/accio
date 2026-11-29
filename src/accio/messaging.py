@@ -610,6 +610,17 @@ def _baseline_or_none(baseline_path: Path | None) -> ResumeDocument | None:
     return load_baseline(path) if path.exists() else None
 
 
+def _title_reference(baseline: ResumeDocument | None, resume: ResumeDocument) -> ResumeDocument:
+    """What the resume's titles are compared against for the "Titles used" line.
+
+    Without the owner's baseline there is nothing to compare with, so every
+    title is named: a title must never reach the owner unannounced.
+    """
+    if baseline is not None:
+        return baseline
+    return replace(resume, experience=[replace(entry, title="") for entry in resume.experience])
+
+
 def _render_for_posting(posting: JobPosting, materials: TailoredMaterials, outbox_dir: Path, now: str) -> MaterialFiles:
     return _render(materials, outbox_folder(outbox_dir, posting, now))
 
@@ -677,7 +688,7 @@ def run_send_step(
     remaining_pool = [s for s in rest if s.relevance_tier == "worth considering"]
 
     files = _render_for_posting(top_pick.posting, materials, _resolve_outbox_dir(outbox_dir), _utc_iso(now))
-    message = format_decision_message(top_pick, materials, baseline) + format_backlog_footer(state.backlog)
+    message = format_decision_message(top_pick, materials, _title_reference(baseline, materials.resume)) + format_backlog_footer(state.backlog)
     text_sent_at = send_materials_message(message, files, recipient, send_call, send_file_call, confirm_call)
     # Stamped when the text went out (not after the file sends and the delivery
     # check), so a quick reply is never older than the decision it answers.
@@ -783,7 +794,7 @@ def run_check_replies_step(
             else:
                 new_backlog = [e for e in state.backlog if e.posting.url != entry.posting.url]
                 files = _files_for_entry(entry, outbox, now)
-                send_materials_message(format_backlog_offer_message_from_entry(entry, baseline), files, recipient, send_call, send_file_call, confirm_call)
+                send_materials_message(format_backlog_offer_message_from_entry(entry, _title_reference(baseline, entry.materials.resume)), files, recipient, send_call, send_file_call, confirm_call)
                 state = replace(
                     state,
                     pending=PendingDecision(posting=entry.posting, materials=entry.materials, remaining_pool=[], kind="backlog_offer", sent_at=now, files=files),
@@ -823,7 +834,7 @@ def run_check_replies_step(
                     # they just rejected.
                     state = replace(state, pending=None)
                     send_materials_message(
-                        format_decision_message(next_candidate, materials, baseline) + format_backlog_footer(state.backlog),
+                        format_decision_message(next_candidate, materials, _title_reference(baseline, materials.resume)) + format_backlog_footer(state.backlog),
                         files, recipient, send_call, send_file_call, confirm_call,
                     )
                     state = replace(
@@ -883,7 +894,7 @@ def run_check_replies_step(
                     materials = with_attention_summary(revised_materials, api_call=summary_api_call)
                     files = _rerender_pending(pending, materials, outbox, now)
                     send_materials_message(
-                        format_revision_message(posting, materials, target, baseline),
+                        format_revision_message(posting, materials, target, _title_reference(baseline, materials.resume)),
                         files, recipient, send_call, send_file_call, confirm_call,
                     )
                 state = replace(state, pending=replace(pending, materials=materials, files=files))
@@ -904,7 +915,7 @@ def run_check_replies_step(
                 if promoted is not None:
                     new_backlog = [e for e in state.backlog if e.posting.url != promoted.posting.url]
                     files = _files_for_entry(promoted, outbox, now)
-                    send_materials_message(format_backlog_offer_message_from_entry(promoted, baseline), files, recipient, send_call, send_file_call, confirm_call)
+                    send_materials_message(format_backlog_offer_message_from_entry(promoted, _title_reference(baseline, promoted.materials.resume)), files, recipient, send_call, send_file_call, confirm_call)
                     state = replace(
                         state,
                         pending=PendingDecision(posting=promoted.posting, materials=promoted.materials, remaining_pool=[], kind="backlog_offer", sent_at=now, files=files),
@@ -922,7 +933,7 @@ def run_check_replies_step(
                     answers_api_call=promote_answers_api_call, summary_api_call=summary_api_call,
                 )
                 files = _render_for_posting(next_offer.posting, offer_materials, outbox, now)
-                send_materials_message(format_backlog_offer_message(next_offer, offer_materials, baseline), files, recipient, send_call, send_file_call, confirm_call)
+                send_materials_message(format_backlog_offer_message(next_offer, offer_materials, _title_reference(baseline, offer_materials.resume)), files, recipient, send_call, send_file_call, confirm_call)
                 state = replace(
                     state,
                     pending=PendingDecision(posting=next_offer.posting, materials=offer_materials, remaining_pool=[], kind="backlog_offer", sent_at=now, files=files),

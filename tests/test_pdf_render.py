@@ -296,3 +296,20 @@ def test_render_material_files_writes_a_new_version_each_time(tmp_path):
 
 def test_layout_report_is_a_plain_value():
     assert LayoutReport(1, 10.5, []) == LayoutReport(1, 10.5, [])
+
+
+def test_report_says_how_many_lines_run_past_the_first_page():
+    bullets = [_filled(f"Bullet {i}", BULLET_WIDTH, 0.9) for i in range(70)]
+    one_page = layout_resume(_doc())
+    two_pages = layout_resume(_doc(bullets), 10.0)
+    longer = layout_resume(_doc(bullets + bullets[:10]), 10.0)
+    assert one_page.overflow_lines == 0
+    assert two_pages.pages > 1 and two_pages.overflow_lines > 0
+    assert longer.overflow_lines == two_pages.overflow_lines + 10
+
+
+def test_resume_model_keeps_gaps_with_no_place_on_the_page():
+    from accio.resume_model import resume_from_dict, resume_to_dict
+
+    doc = replace(_doc(), unplaced_gaps=["Paris relocation"])
+    assert resume_from_dict(resume_to_dict(doc)) == doc and resume_from_dict(resume_to_dict(_doc())).unplaced_gaps == []

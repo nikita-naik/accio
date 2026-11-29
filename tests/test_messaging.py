@@ -2579,3 +2579,21 @@ def test_main_passes_baseline_and_voice_samples(monkeypatch, action, step_name):
     monkeypatch.setattr(sys, "argv", ["accio", action, "--baseline", "/tmp/b.json", "--voice-samples", "/tmp/voice"])
     messaging_module.main()
     assert calls[0]["baseline_path"] == Path("/tmp/b.json") and calls[0]["voice_samples_dir"] == Path("/tmp/voice")
+
+
+def test_send_step_names_every_title_when_the_baseline_file_is_missing(tmp_path, monkeypatch):
+    monkeypatch.setattr(messaging, "run_pipeline", lambda *a, **k: [_scored()])
+    monkeypatch.setattr(messaging, "tailor_top_pick", lambda *a, **k: _materials())
+    texts = []
+    messaging.run_send_step(
+        tmp_path / "t", tmp_path / "l", tmp_path / "p", tmp_path / "r", tmp_path / "a",
+        tmp_path / "state.json", "user@example.com",
+        send_call=lambda t, r: texts.append(t), send_file_call=lambda p, r: None, confirm_call=_no_confirm,
+        outbox_dir=tmp_path / "outbox", baseline_path=tmp_path / "missing.json",
+    )
+    assert "Titles used: Acme as Analytics Lead; Beta as Analyst" in texts[0]
+
+
+def test_defaults_for_owner_files_are_redirected_in_tests():
+    assert not messaging.DEFAULT_BASELINE_PATH.exists() and not messaging.DEFAULT_VOICE_SAMPLES_DIR.exists()
+    assert "data" not in messaging.DEFAULT_BASELINE_PATH.parts[:1]

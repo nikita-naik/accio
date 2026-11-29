@@ -34,3 +34,12 @@ def test_bold_is_heavier_than_regular():
     regular = TTFont(str(fonts_dir() / "Manrope-Regular.ttf"))
     bold = TTFont(str(fonts_dir() / "Manrope-Bold.ttf"))
     assert bold["OS/2"].usWeightClass == 700 and regular["OS/2"].usWeightClass == 400
+
+
+@pytest.mark.parametrize("name", FONT_FILES)
+def test_every_glyph_side_bearing_matches_its_outline(name):
+    """A sheared outline with a stale side bearing is drawn shifted (uneven gaps before commas)."""
+    font = TTFont(str(fonts_dir() / name))
+    glyf, hmtx = font["glyf"], font["hmtx"]
+    wrong = [g for g in glyf.keys() if glyf[g].numberOfContours != 0 and hmtx[g][1] != glyf[g].xMin]
+    assert wrong == []

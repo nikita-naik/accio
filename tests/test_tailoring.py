@@ -71,10 +71,11 @@ def _edit(first_bullet: str = "Built a thing", tldr: str = "New tldr", first_tit
         "tldr": tldr,
         "skills": [{"label": "A", "text": "b"}],
         "experience": [
-            {"title": first_title, "bullets": [first_bullet]},
-            {"title": "Analyst", "bullets": ["y"]},
+            {"heading": "Acme", "dates": "New York, 2024 — Present", "title": first_title, "bullets": [first_bullet]},
+            {"heading": "Beta", "dates": "London, 2020 — 2024", "title": "Analyst", "bullets": ["y"]},
         ],
         "education": [{"bullets": []}],
+        "gaps": [],
     }
 
 
@@ -163,7 +164,9 @@ def test_tailored_materials_exposes_the_resume_as_text():
 def test_resume_tool_is_strict_everywhere():
     assert RESUME_TOOL["strict"] is True
     assert _all_objects_forbid_extra_properties(RESUME_TOOL["input_schema"])
-    assert set(RESUME_TOOL["input_schema"]["required"]) == {"tldr", "skills", "experience", "education"}
+    assert set(RESUME_TOOL["input_schema"]["required"]) == {"tldr", "skills", "experience", "education", "gaps"}
+    role = RESUME_TOOL["input_schema"]["properties"]["experience"]["items"]
+    assert set(role["required"]) == {"heading", "dates", "title", "bullets"}
 
 
 def test_default_resume_api_call_uses_auto_tool_choice(monkeypatch):
@@ -282,7 +285,7 @@ def test_fit_loop_keeps_going_when_one_round_returns_a_broken_edit():
     reports = iter([LayoutReport(1, 10.5, [ShortLine("tldr", 0, 0, "x", 0.1)]), LayoutReport(1, 10.5, [])])
     responses = iter([_tool_response({**_edit(), "experience": []}), _tool_response(_edit("fixed"))])
     doc, notes = fit_resume_to_page(_base(), _posting(), "archive", api_call=lambda s, p: next(responses), layout=lambda d: next(reports))
-    assert doc.experience[0].bullets[0] == "fixed" and notes == []
+    assert doc.tldr == "New tldr" and notes == []
 
 
 def test_revise_resume_prompt_has_previous_version_and_feedback():
@@ -454,7 +457,7 @@ def test_attention_facts_collects_gaps_placeholders_and_notes():
         answers=[("Why us?", "[GAP: no reason]")], notes=["resume still runs to 2 pages"],
     )
     facts = attention_facts(materials)
-    assert facts["gaps"] == {"resume": ["no Spark"], "cover letter": ["why Paris"], "answers": ["no reason"]}
+    assert facts["gaps"] == {"resume": ["no Spark"], "cover letter": ["why Paris"], "answers": ["no reason"], "requirements": []}
     assert facts["placeholders"] == ["[Client]"] and facts["unprintable"] == ["🚀"]
     assert facts["layout_notes"] == ["resume still runs to 2 pages"]
     assert gap_total(facts) == 3
@@ -642,3 +645,144 @@ def test_conftest_blocks_real_resume_api_call():
 def test_conftest_blocks_real_summary_api_call():
     with pytest.raises(RuntimeError, match="real Anthropic API call"):
         tailoring._default_summary_api_call("System.", "Prompt.")
+
+
+# ---- review fixes: the guard between model output and the resume
+
+def test_apply_resume_edit_rejects_roles_returned_in_a_different_order():
+    edit = _edit()
+    edit["experience"] = list(reversed(edit["experience"]))
+    with pytest.raises(ValueError, match="order"):
+        apply_resume_edit(_base(), edit)
+
+
+def test_apply_resume_edit_tells_same_employer_roles_apart_by_dates():
+    base = _base()
+    base = replace(base, experience=[base.experience[0], replace(base.experience[1], heading="Acme")])
+    edit = _edit()
+    edit["experience"][1]["heading"] = "Acme"
+    edit["experience"] = list(reversed(edit["experience"]))
+    with pytest.raises(ValueError, match="order"):
+        apply_resume_edit(base, edit)
+
+
+def test_apply_resume_edit_rejects_an_empty_skills_list():
+    with pytest.raises(ValueError, match="skills"):
+        apply_resume_edit(_base(), {**_edit(), "skills": []})
+
+
+def test_apply_resume_edit_rejects_a_role_stripped_of_all_bullets():
+    edit = _edit()
+    edit["experience"][0]["bullets"] = []
+    with pytest.raises(ValueError, match="bullets"):
+        apply_resume_edit(_base(), edit)
+
+
+@pytest.mark.parametrize("title", ["x" * 81, "Lead\nArchitect"])
+def test_apply_resume_edit_rejects_an_implausible_title(title):
+    with pytest.raises(ValueError, match="title"):
+        apply_resume_edit(_base(), _edit(first_title=title))
+
+
+def test_apply_resume_edit_collapses_whitespace_inside_fields():
+    doc = apply_resume_edit(_base(), _edit(first_bullet="one.\nSecond   part", tldr="A\n\nB"))
+    assert doc.experience[0].bullets == ["one. Second part"] and doc.tldr == "A B"
+
+
+def test_generate_resume_carries_gaps_that_have_no_place_on_the_page():
+    edit = {**_edit(), "gaps": ["Paris relocation", "  French work authorisation  ", ""]}
+    doc = generate_resume(_posting(), _base(), "archive", api_call=lambda s, p: _tool_response(edit))
+    assert doc.unplaced_gaps == ["Paris relocation", "French work authorisation"]
+
+
+def test_resume_prompt_asks_for_location_and_work_authorisation_gaps():
+    prompt = build_resume_prompt(_posting(), _base(), "archive")
+    assert "work authorisation" in prompt and "gaps" in prompt and "London" in prompt
+
+
+# ---- review fixes: the fit loop
+
+def test_fit_loop_takes_only_the_flagged_item_from_a_polish_round():
+    reports = iter([LayoutReport(1, 10.5, [ShortLine("experience", 0, 0, "thing", 0.1)]), LayoutReport(1, 10.5, [])])
+    candidate = _edit(first_bullet="Built a much longer thing", tldr="REWRITTEN TLDR", first_title="Chief Wizard")
+    doc, notes = fit_resume_to_page(_base(), _posting(), "archive", api_call=lambda s, p: _tool_response(candidate), layout=lambda d: next(reports))
+    assert doc.experience[0].bullets == ["Built a much longer thing", "Ran a thing"]
+    assert doc.tldr == _base().tldr and doc.experience[0].title == "Analytics Lead" and doc.skills == _base().skills
+    assert notes == []
+
+
+def test_fit_loop_rejects_a_polish_that_drops_a_gap_marker():
+    base = _base()
+    base = replace(base, tldr="Strategist. [GAP: sector depth]")
+    reports = iter([LayoutReport(1, 10.5, [ShortLine("experience", 0, 0, "thing", 0.1)])] + [LayoutReport(1, 10.5, [])] * 3)
+    over_long = iter([LayoutReport(2, 10.0, [], 4)] + [LayoutReport(1, 10.5, [])] * 3)
+    without_gap = _edit(tldr="Strategist.")
+    doc, notes = fit_resume_to_page(base, _posting(), "archive", api_call=lambda s, p: _tool_response(without_gap), layout=lambda d: next(over_long))
+    assert doc == base and notes == ["resume still runs to 2 pages"]
+
+
+def test_fit_loop_does_not_ask_the_model_to_polish_an_item_holding_a_gap_marker():
+    base = _base()
+    base = replace(base, skills=[SkillLine("Delivery", "roadmaps, [GAP: formal PRDs, agile backlogs]")])
+    short = [ShortLine("skills", 0, 0, "backlogs]", 0.1)]
+    doc, notes = fit_resume_to_page(base, _posting(), "archive", api_call=_must_not_be_called, layout=lambda d: LayoutReport(1, 10.5, short))
+    assert doc == base and notes == ["1 line still ends short"]
+
+
+def test_fit_prompt_gives_a_character_budget_for_each_short_line():
+    reports = iter([LayoutReport(1, 10.5, [ShortLine("experience", 0, 0, "thing", 0.1)]), LayoutReport(1, 10.5, [])])
+    prompts = []
+
+    def api_call(system, prompt):
+        prompts.append(prompt)
+        return _tool_response(_edit("longer"))
+
+    fit_resume_to_page(_base(), _posting(), "archive", api_call=api_call, layout=lambda d: next(reports))
+    assert "characters" in prompts[0] and "add about" in prompts[0].lower() and "cut at least" in prompts[0].lower()
+
+
+def test_fit_loop_tells_the_model_how_many_lines_too_long_and_keeps_partial_progress():
+    reports = iter([LayoutReport(2, 10.0, [], 12), LayoutReport(2, 10.0, [], 5), LayoutReport(2, 10.0, [], 9), LayoutReport(1, 10.1, [], 0)])
+    prompts = []
+
+    def api_call(system, prompt):
+        prompts.append(prompt)
+        return _tool_response(_edit(f"attempt {len(prompts)}"))
+
+    doc, notes = fit_resume_to_page(_base(), _posting(), "archive", api_call=api_call, layout=lambda d: next(reports))
+    assert "12 lines" in prompts[0] and "5 lines" in prompts[1] and "5 lines" in prompts[2]
+    assert doc.experience[0].bullets[0] == "attempt 3" and notes == []
+
+
+def test_fit_loop_keeps_the_best_resume_when_a_call_fails():
+    reports = iter([LayoutReport(1, 10.5, [ShortLine("experience", 0, 0, "thing", 0.1)])])
+
+    def failing(system, prompt):
+        raise ConnectionError("network down")
+
+    doc, notes = fit_resume_to_page(_base(), _posting(), "archive", api_call=failing, layout=lambda d: next(reports))
+    assert doc == _base() and notes == ["1 line still ends short"]
+
+
+def test_letter_fit_loop_keeps_the_letter_when_a_call_fails():
+    def failing(system, prompt):
+        raise ConnectionError("network down")
+
+    body, notes = fit_cover_letter_to_page("long body", "Subject: X", "Jane Doe", _posting(), [], api_call=failing, layout=lambda *a, **k: LayoutReport(2, 10.5, [], 3))
+    assert body == "long body" and notes == ["cover letter still runs to 2 pages"]
+
+
+# ---- review fixes: gaps stay visible and counted
+
+def test_cover_letter_prompt_requires_markers_for_known_gaps():
+    resume = replace(_base(), tldr="Strategist. [GAP: Spark experience]", unplaced_gaps=["Paris relocation"])
+    prompt = build_cover_letter_prompt(_posting(), "a", "b", resume, [])
+    assert "Spark experience" in prompt and "Paris relocation" in prompt
+    assert "[GAP: ...]" in prompt and "not in prose" in prompt.lower()
+
+
+def test_attention_facts_count_gaps_with_no_place_on_the_page():
+    materials = replace(_materials(), resume=replace(_base(), unplaced_gaps=["Paris relocation", "French work authorisation"]))
+    facts = attention_facts(materials)
+    assert facts["gaps"]["requirements"] == ["Paris relocation", "French work authorisation"] and gap_total(facts) == 2
+    assert fallback_attention_summary(facts) == "2 gaps in the requirements."

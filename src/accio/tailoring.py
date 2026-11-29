@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
@@ -15,6 +15,7 @@ from accio.pdf_render import (
     find_placeholders,
     fit_cover_letter,
     fit_resume,
+    resume_line_capacity,
     unrenderable_characters,
 )
 from accio.resume_model import (
@@ -66,10 +67,12 @@ RESUME_TOOL = {
                 "items": {
                     "type": "object",
                     "properties": {
+                        "heading": {"type": "string", "description": "The employer, copied exactly from the current resume."},
+                        "dates": {"type": "string", "description": "The role's first date line, copied exactly from the current resume."},
                         "title": {"type": "string", "description": "The job title to show for this role."},
                         "bullets": {"type": "array", "items": {"type": "string"}},
                     },
-                    "required": ["title", "bullets"],
+                    "required": ["heading", "dates", "title", "bullets"],
                     "additionalProperties": False,
                 },
             },
@@ -83,11 +86,22 @@ RESUME_TOOL = {
                     "additionalProperties": False,
                 },
             },
+            "gaps": {
+                "type": "array",
+                "description": (
+                    "Requirements of the role that the archive does not support and that have no place "
+                    "on the page: for example being based in the job's location, relocation, work "
+                    "authorisation, or a required language. A few words each. Empty if none."
+                ),
+                "items": {"type": "string"},
+            },
         },
-        "required": ["tldr", "skills", "experience", "education"],
+        "required": ["tldr", "skills", "experience", "education", "gaps"],
         "additionalProperties": False,
     },
 }
+
+MAX_TITLE_LENGTH = 80
 
 ANSWERS_TOOL = {
     "name": "application_answers",
@@ -165,6 +179,11 @@ _RESUME_RULES = (
     "only a few words is wasted space. Extend it with relevant, supported detail or tighten it.\n"
     "- Where the role needs something the archive does not support, put a short \"[GAP: ...]\" marker "
     "(a few words) where that item would go, instead of claiming it.\n"
+    "- Copy each role's heading and first date line back unchanged, so the edit can be matched to "
+    "the right role.\n"
+    "- In `gaps`, list what the role requires that has no place on the page and that the archive "
+    "does not support. Always check the job's location: if nothing shows the applicant is based "
+    "there or entitled to work there, list relocation and work authorisation.\n"
 )
 
 
@@ -191,36 +210,64 @@ def parse_resume_edit(response: object) -> dict:
     raise ValueError(f"No tool_use block found in resume response (stop_reason={stop_reason!r})")
 
 
+def _clean(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _identity(heading: str, dates: str) -> tuple[str, str]:
+    """A role's employer and first date line, normalised for comparison."""
+    normalise = lambda value: re.sub(r"[\u2010-\u2015-]+", "-", _clean(value)).lower()
+    return normalise(heading), normalise(dates)
+
+
 def apply_resume_edit(baseline: ResumeDocument, tool_input: dict) -> ResumeDocument:
     """The baseline with the model's edits applied.
 
     Identity, employers, schools, dates and the allowed titles always come
     from the baseline; the model only supplies wording, order and a title.
+    Raises ValueError for an edit that would damage the resume.
     """
     for section in ("experience", "education"):
         expected, got = len(getattr(baseline, section)), len(tool_input[section])
         if expected != got:
             raise ValueError(f"The edit has {got} {section} entries; the resume has {expected}")
-    experience = [
-        ResumeEntry(
-            heading=base.heading, title=edit["title"].strip() or base.title,
-            title_options=base.title_options, date_lines=base.date_lines,
-            bullets=[bullet.strip() for bullet in edit["bullets"] if bullet.strip()],
-        )
-        for base, edit in zip(baseline.experience, tool_input["experience"])
+
+    skills = [
+        SkillLine(label=_clean(skill["label"]), text=_clean(skill["text"]))
+        for skill in tool_input["skills"] if _clean(skill["label"]) and _clean(skill["text"])
     ]
+    if not skills:
+        raise ValueError("The edit has no skills lines")
+
+    identities = [_identity(base.heading, base.date_lines[0] if base.date_lines else "") for base in baseline.experience]
+    experience = []
+    for index, (base, edit) in enumerate(zip(baseline.experience, tool_input["experience"])):
+        echoed = _identity(edit.get("heading", ""), edit.get("dates", ""))
+        # Edits are matched to roles by position, so an edit that names a
+        # different role would put real achievements under the wrong employer.
+        if echoed != identities[index] and echoed in identities:
+            raise ValueError("The edit returned the roles in a different order from the resume")
+        raw_title = edit["title"]
+        if len(raw_title.strip()) > MAX_TITLE_LENGTH or "\n" in raw_title.strip():
+            raise ValueError(f"The edit has an implausible title for {base.heading}: {raw_title[:100]!r}")
+        bullets = [_clean(bullet) for bullet in edit["bullets"] if _clean(bullet)]
+        if base.bullets and not bullets:
+            raise ValueError(f"The edit left {base.heading} with no bullets")
+        experience.append(ResumeEntry(
+            heading=base.heading, title=_clean(raw_title) or base.title,
+            title_options=base.title_options, date_lines=base.date_lines, bullets=bullets,
+        ))
     education = [
         ResumeEntry(
             heading=base.heading, title=base.title, title_options=base.title_options,
-            date_lines=base.date_lines, bullets=[bullet.strip() for bullet in edit["bullets"] if bullet.strip()],
+            date_lines=base.date_lines, bullets=[_clean(bullet) for bullet in edit["bullets"] if _clean(bullet)],
         )
         for base, edit in zip(baseline.education, tool_input["education"])
     ]
     return ResumeDocument(
         name=baseline.name, link=baseline.link, contact=baseline.contact,
-        tldr=tool_input["tldr"].strip(),
-        skills=[SkillLine(label=skill["label"].strip(), text=skill["text"].strip()) for skill in tool_input["skills"]],
-        experience=experience, education=education,
+        tldr=_clean(tool_input["tldr"]), skills=skills, experience=experience, education=education,
+        unplaced_gaps=[_clean(gap) for gap in tool_input.get("gaps", []) if _clean(gap)],
     )
 
 
@@ -261,18 +308,36 @@ def _item_text(doc: ResumeDocument, section: str, entry_index: int, item_index: 
     return f"{section} entry {entry_index + 1} ({entry.heading}), bullet {item_index + 1}", entry.bullets[item_index]
 
 
+def _needs_owner(text: str) -> bool:
+    """An item with a gap or placeholder will be rewritten by the owner anyway."""
+    return bool(find_gaps(text) or find_placeholders(text))
+
+
+def _fixable_short_lines(doc: ResumeDocument, report: LayoutReport) -> list:
+    return [
+        short for short in report.short_lines
+        if not _needs_owner(_item_text(doc, short.section, short.entry_index, short.item_index)[1])
+    ]
+
+
 def _layout_problems(doc: ResumeDocument, report: LayoutReport) -> list[str]:
     problems = []
     if report.pages > 1:
         problems.append(
-            f"The resume runs to {report.pages} pages at the smallest allowed text size. It must fit one page: "
-            f"drop the least relevant bullets or tighten wording until it does."
+            f"The resume runs to {report.pages} pages at the smallest allowed text size: it is about "
+            f"{report.overflow_lines} lines too long. It must fit one page: drop the least relevant bullets "
+            f"or tighten wording until about that many lines are gone."
         )
-    for short in report.short_lines:
+    for short in _fixable_short_lines(doc, report):
         where, text = _item_text(doc, short.section, short.entry_index, short.item_index)
+        capacity = resume_line_capacity(short.section, report.body_size)
+        add = max(5, round((0.85 - short.fill) * capacity))
+        cut = len(short.last_line) + 2
         problems.append(
-            f"{where} wraps so its last line holds only: {short.last_line!r} "
-            f"({round(short.fill * 100)}% of the line). Current text: {text!r}"
+            f"{where}: its last line holds only {short.last_line!r} ({round(short.fill * 100)}% of the line). "
+            f"A line here holds about {capacity} characters. Add about {add} characters of relevant, "
+            f"supported detail, or cut at least {cut} characters so it ends a line earlier. "
+            f"Current text: {text!r}"
         )
     return problems
 
@@ -287,6 +352,36 @@ def _layout_notes(report: LayoutReport) -> list[str]:
     return notes
 
 
+def _gap_count(doc: ResumeDocument) -> int:
+    return len(find_gaps(resume_to_text(doc))) + len(doc.unplaced_gaps)
+
+
+def _with_items_from(best: ResumeDocument, candidate: ResumeDocument, short_lines: list) -> ResumeDocument:
+    """`best` with only the flagged items replaced by the candidate's versions."""
+    tldr, skills = best.tldr, list(best.skills)
+    sections = {"experience": [list(entry.bullets) for entry in best.experience],
+                "education": [list(entry.bullets) for entry in best.education]}
+    for short in short_lines:
+        if short.section == "tldr":
+            tldr = candidate.tldr or tldr
+        elif short.section == "skills":
+            if short.item_index < len(candidate.skills):
+                skills[short.item_index] = SkillLine(skills[short.item_index].label, candidate.skills[short.item_index].text)
+        else:
+            new_bullets = getattr(candidate, short.section)[short.entry_index].bullets
+            if short.item_index < len(new_bullets):
+                sections[short.section][short.entry_index][short.item_index] = new_bullets[short.item_index]
+    return replace(
+        best, tldr=tldr, skills=skills,
+        experience=[replace(entry, bullets=bullets) for entry, bullets in zip(best.experience, sections["experience"])],
+        education=[replace(entry, bullets=bullets) for entry, bullets in zip(best.education, sections["education"])],
+    )
+
+
+def _layout_rank(report: LayoutReport) -> tuple[int, int, int]:
+    return report.pages, report.overflow_lines, len(report.short_lines)
+
+
 def fit_resume_to_page(
     doc: ResumeDocument,
     posting: JobPosting,
@@ -297,8 +392,9 @@ def fit_resume_to_page(
 ) -> tuple[ResumeDocument, list[str]]:
     """Revise until the resume is one page with no short last lines.
 
-    Returns the best version seen (fewest pages, then fewest short lines) and
-    notes on anything still off after `max_rounds`.
+    Returns the best version seen (fewest pages, then least overflow, then
+    fewest short lines) and notes on anything still off. A round can never
+    remove a gap, and a failed round never costs the resume already in hand.
     """
     layout = layout or fit_resume
     best, best_report = doc, layout(doc)
@@ -311,23 +407,32 @@ def fit_resume_to_page(
             f"needs fixing.\n\n"
             f"Current resume (JSON):\n{_resume_json(best)}\n\n"
             f"Problems:\n" + "\n".join(f"- {problem}" for problem in problems) + "\n\n"
-            f"Fix each problem and change nothing else. For a short last line, either extend the item "
-            f"with relevant, supported detail so the last line is mostly full, or tighten it so it ends "
-            f"a line earlier.\n\n"
+            f"Fix each problem and change nothing else. Keep every \"[GAP: ...]\" marker.\n\n"
             f"{_RESUME_RULES}\n"
             f"Draw only on real facts from the current resume and this archive -- do not invent "
             f"achievements. {ANTI_FABRICATION_INSTRUCTION}\n\n"
             f"Resume archive:\n{resume_archive}\n\n"
             f"Call the write_resume tool exactly once with the full edited resume."
         )
-        response = (api_call or _default_resume_api_call)(_SYSTEM, prompt)
+        try:
+            response = (api_call or _default_resume_api_call)(_SYSTEM, prompt)
+        except Exception:
+            logger.warning("A layout-fix call failed; keeping the resume as it stands.", exc_info=True)
+            break
         try:
             candidate = apply_resume_edit(best, parse_resume_edit(response))
         except (ValueError, KeyError):
             logger.warning("A layout-fix round returned an unusable resume; keeping the previous version.")
             continue
+        candidate = replace(candidate, unplaced_gaps=best.unplaced_gaps)
+        if best_report.pages == 1:
+            # Only short lines were wrong, so only those items may change.
+            candidate = _with_items_from(best, candidate, _fixable_short_lines(best, best_report))
+        if _gap_count(candidate) < _gap_count(best):
+            logger.warning("A layout-fix round removed a gap marker; keeping the previous version.")
+            continue
         report = layout(candidate)
-        if (report.pages, len(report.short_lines)) < (best_report.pages, len(best_report.short_lines)):
+        if _layout_rank(report) < _layout_rank(best_report):
             best, best_report = candidate, report
     return best, _layout_notes(best_report)
 
@@ -384,6 +489,19 @@ def _voice_block(voice_samples: list[str]) -> str:
     )
 
 
+def _gap_rules(resume: ResumeDocument) -> str:
+    """How the letter must treat what the archives don't support."""
+    known = find_gaps(resume_to_text(resume)) + list(resume.unplaced_gaps)
+    listed = ("Known gaps for this role: " + "; ".join(known) + ".\n") if known else ""
+    return (
+        f"{listed}"
+        "Gaps are shown with markers, not in prose: where the letter would need to address a known gap, "
+        "or any other requirement the archives do not support, write a \"[GAP: ...]\" marker at that "
+        "point. Do not explain, concede or apologise for a gap in sentences; the applicant resolves "
+        "each marker before the letter is sent.\n\n"
+    )
+
+
 def build_cover_letter_prompt(
     posting: JobPosting,
     resume_archive: str,
@@ -398,6 +516,7 @@ def build_cover_letter_prompt(
         f"Length: 300 to 350 words, so that it fits one page. Write only the body paragraphs, "
         f"separated by blank lines: no subject line, no greeting and no sign-off.\n\n"
         f"Keep it consistent with this resume (don't contradict it):\n{resume_to_text(resume)}\n\n"
+        f"{_gap_rules(resume)}"
         f"Draw only on real facts from these archives -- do not invent achievements or "
         f"motivations. {ANTI_FABRICATION_INSTRUCTION}\n\n"
         f"Resume archive:\n{resume_archive}\n\n"
@@ -452,11 +571,20 @@ def fit_cover_letter_to_page(
             f"one page. Shorten it: keep the strongest points and the writer's voice, cut the rest.\n\n"
             f"{_voice_block(voice_samples)}\n"
             f"Write only the body paragraphs, separated by blank lines: no subject line, no greeting "
-            f"and no sign-off. Add no new claims. {ANTI_FABRICATION_INSTRUCTION}\n\n"
+            f"and no sign-off. Add no new claims, and keep every \"[GAP: ...]\" marker. "
+            f"{ANTI_FABRICATION_INSTRUCTION}\n\n"
             f"Current letter:\n{body}"
         )
-        response = (api_call or _default_text_api_call)(_SYSTEM, prompt)
-        body = clean_letter_body(_parse_text_response(response), name)
+        try:
+            response = (api_call or _default_text_api_call)(_SYSTEM, prompt)
+            shorter = clean_letter_body(_parse_text_response(response), name)
+        except Exception:
+            logger.warning("A cover-letter shortening call failed; keeping the letter as it stands.", exc_info=True)
+            break
+        if len(find_gaps(shorter)) < len(find_gaps(body)):
+            logger.warning("A shortening round removed a gap marker; keeping the previous letter.")
+            continue
+        body = shorter
         report = layout(subject, body, name)
     notes = [f"cover letter still runs to {report.pages} pages"] if report.pages > 1 else []
     return body, notes
@@ -585,6 +713,7 @@ def revise_cover_letter(
         f"Length: 300 to 350 words. Write only the body paragraphs, separated by blank lines: no "
         f"subject line, no greeting and no sign-off.\n\n"
         f"Keep it consistent with this resume (don't contradict it):\n{resume_to_text(resume)}\n\n"
+        f"{_gap_rules(resume)}"
         f"Draw only on real facts from these archives -- do not invent achievements or "
         f"motivations. {ANTI_FABRICATION_INSTRUCTION}\n\n"
         f"Resume archive:\n{resume_archive}\n\n"
@@ -656,8 +785,10 @@ def attention_facts(materials: TailoredMaterials) -> dict:
             for character in unrenderable_characters(text):
                 if character not in unprintable:
                     unprintable.append(character)
+    gaps = {name: find_gaps(text) for name, text in sides.items()}
+    gaps["requirements"] = list(materials.resume.unplaced_gaps)
     return {
-        "gaps": {name: find_gaps(text) for name, text in sides.items()},
+        "gaps": gaps,
         "placeholders": placeholders,
         "unprintable": unprintable,
         "layout_notes": list(materials.layout_notes),

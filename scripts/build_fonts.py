@@ -61,7 +61,23 @@ def _shear(font: TTFont, degrees: float) -> None:
             coordinates = glyph.coordinates
             for index, (x, y) in enumerate(coordinates):
                 coordinates[index] = (round(x + y * slant), y)
-        glyph.recalcBounds(glyf)
+    # Bounds: simple glyphs first, then composites (twice, for composites built
+    # from composites), since a composite's bounds come from its components.
+    names = list(glyf.keys())
+    for glyph_name in names:
+        if not glyf[glyph_name].isComposite():
+            glyf[glyph_name].recalcBounds(glyf)
+    for _pass in range(2):
+        for glyph_name in names:
+            if glyf[glyph_name].isComposite():
+                glyf[glyph_name].recalcBounds(glyf)
+    # The side bearing must follow the sheared outline, or the glyph is drawn
+    # shifted and spacing goes uneven (most visibly before commas).
+    for glyph_name in names:
+        glyph = glyf[glyph_name]
+        if glyph.numberOfContours != 0:
+            advance, _old_bearing = font["hmtx"][glyph_name]
+            font["hmtx"][glyph_name] = (advance, glyph.xMin)
     font["post"].italicAngle = -degrees
 
 
