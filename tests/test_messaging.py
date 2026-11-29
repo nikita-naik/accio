@@ -1927,7 +1927,7 @@ def test_format_decision_message_matches_the_agreed_layout():
         f"Today's pick: {posting.title}\n"
         f"{posting.company} · {posting.location}\n"
         f"{posting.url}\n\n"
-        "Why: strong fit. Great match.\n\n"
+        "Why: Strong fit. Great match.\n\n"
         "Needs your attention (3 gaps): 2 gaps in the resume and 1 in the cover letter.\n\n"
         "Reply: approve / reject / or tell me what to change\n\n"
         "Attached: resume.pdf and cover_letter.pdf. If they're missing, tell me."
@@ -2823,3 +2823,9 @@ def test_send_step_passes_the_facts_file_to_tailoring(tmp_path, monkeypatch):
 
 def test_default_facts_file_is_redirected_in_tests():
     assert not messaging.DEFAULT_FACTS_PATH.exists() and messaging.DEFAULT_FACTS_PATH.parts[0] != "data"
+
+
+def test_why_line_starts_each_sentence_with_a_capital():
+    scored = ScoredPosting(posting=_posting("Role"), score=1.0, relevance_tier="strong fit",
+                           reasons=["relevance (strong fit): customer-embedded role"])
+    assert "Why: Strong fit. Customer-embedded role\n" in format_decision_message(scored, _materials())

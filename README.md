@@ -5,7 +5,7 @@
 Accio is the agent I built to run my job search. It finds the roles worth
 applying to, tailors my resume and cover letter to the best one, and texts
 me both for a yes or no. It works from a canon of my experience that I
-wrote myself, so it can only say things that are true. It never hits
+wrote myself, so every claim traces back to something I wrote. It never hits
 submit.
 
 A good application takes me a few hours, and most of that time is work a
@@ -58,9 +58,9 @@ Example AI · London
 Also in: Amsterdam, Munich
 https://example.com/careers/deployment-strategist
 
-Why: strong fit. customer-embedded role owning discovery through production adoption
+Why: Strong fit. Customer-embedded role owning discovery through production adoption
 
-Needs your attention (3 gaps): The role asks for Kubernetes in production and
+Needs your attention (2 gaps): The role asks for Kubernetes in production and
 fluent German, and your archive supports neither. Decide how to handle both
 before approving.
 

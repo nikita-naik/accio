@@ -3,9 +3,9 @@ Example AI · London
 Also in: Amsterdam, Munich
 https://example.com/careers/deployment-strategist
 
-Why: strong fit. customer-embedded role owning discovery through production adoption
+Why: Strong fit. Customer-embedded role owning discovery through production adoption
 
-Needs your attention (3 gaps): The role asks for Kubernetes in production and fluent German, and your archive supports neither. Decide how to handle both before approving.
+Needs your attention (2 gaps): The role asks for Kubernetes in production and fluent German, and your archive supports neither. Decide how to handle both before approving.
 
 Reply: approve / reject / or tell me what to change
 

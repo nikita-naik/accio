@@ -64,7 +64,7 @@ POSTING = JobPosting(
 
 LETTER = (
     "Most pilots I have seen fail did not fail on the technology.\n\n"
-    "They failed because nobody agreed what success meant before the work began. [GAP: Kubernetes in production]"
+    "They failed because nobody agreed what success meant before the work began."
 )
 
 

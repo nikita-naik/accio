@@ -450,7 +450,7 @@ def _why_block(scored: ScoredPosting) -> str | None:
     prefix = f"relevance ({tier}): "
     if reason.startswith(prefix):
         reason = reason[len(prefix):]
-    return f"Why: {tier}. {reason}"
+    return f"Why: {tier[:1].upper()}{tier[1:]}. {reason[:1].upper()}{reason[1:]}"
 
 
 def _attention_block(materials: TailoredMaterials) -> str | None:
