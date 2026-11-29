@@ -107,7 +107,7 @@ has its own test proving it fires.
 
 ## How I built it
 
-I directed coding agents through the same cycle for every change: a
+I directed coding agents through the same cycle for every feature: a
 written design, a plan, a test-first build, then a review by a fresh agent
 that hadn't seen the work. The review step paid for itself. It found the
 time-zone bug above, a way for the layout loop to delete a gap just to
