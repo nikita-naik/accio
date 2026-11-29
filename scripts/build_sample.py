@@ -85,6 +85,14 @@ def main() -> None:
         ["sips", "-c", "960", "1131", "--cropOffset", "0", "0", str(OUT / "sample-resume.png")],
         check=True, capture_output=True,
     )
+    # sips leaves the page transparent, which turns black-on-dark on a dark
+    # theme. Put it on white paper. (Pillow comes with fpdf2.)
+    from PIL import Image
+
+    page = Image.open(OUT / "sample-resume.png").convert("RGBA")
+    paper = Image.new("RGB", page.size, "white")
+    paper.paste(page, mask=page.getchannel("A"))
+    paper.save(OUT / "sample-resume.png")
     materials = TailoredMaterials(
         resume=BASELINE, cover_letter_subject="Subject: Application", cover_letter_text=LETTER, question_answers=[],
         attention_summary=(
