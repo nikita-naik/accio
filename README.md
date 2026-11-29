@@ -4,9 +4,8 @@
 
 Accio is the agent I built to run my job search. It finds the roles worth
 applying to, tailors my resume and cover letter to the best one, and texts
-me both for a yes or no. It works from a canon of my experience that I
-wrote myself, so every claim traces back to something I wrote. It never hits
-submit.
+me both for a yes or no. It works from a canon of my experience, so every
+claim traces back to something I wrote. It never hits submit.
 
 A good application takes me a few hours, and most of that time is work a
 machine does well: finding the role, reading the description, and reshaping
