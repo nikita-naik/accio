@@ -30,6 +30,26 @@ def test_fetch_greenhouse_jobs_maps_fields():
     assert posting.location == "London"
     assert posting.posted_date.isoformat() == "2026-11-26"
 
+def test_fetch_greenhouse_jobs_dates_a_posting_by_first_published_not_last_edit():
+    """updated_at moves whenever a posting is edited, so a year-old role can
+    look new; first_published is when it went up."""
+    fake_response = {
+        "jobs": [
+            {
+                "title": "Solutions Architect",
+                "absolute_url": "https://boards.greenhouse.io/anthropic/jobs/1",
+                "location": {"name": "London"},
+                "first_published": "2025-11-12T14:45:44-05:00",
+                "updated_at": "2026-11-26T10:00:00Z",
+            }
+        ]
+    }
+
+    postings = fetch_greenhouse_jobs("Anthropic", "anthropic", fetch_json=lambda url: fake_response)
+
+    assert postings[0].posted_date.isoformat() == "2025-11-12"
+
+
 def test_fetch_greenhouse_jobs_handles_missing_department_and_date():
     fake_response = {
         "jobs": [

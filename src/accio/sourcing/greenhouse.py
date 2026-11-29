@@ -35,7 +35,9 @@ def fetch_greenhouse_jobs(
                 department=department,
                 location=(job.get("location") or {}).get("name", ""),
                 url=job["absolute_url"],
-                posted_date=_parse_date(job.get("updated_at")),
+                # first_published is when the role went up; updated_at moves
+                # on every edit. Fall back to it only when the first is absent.
+                posted_date=_parse_date(job.get("first_published") or job.get("updated_at")),
                 description=_strip_html(job.get("content")),
                 ats_board_token=board_token,
                 ats_job_id=str(job["id"]) if job.get("id") is not None else None,
