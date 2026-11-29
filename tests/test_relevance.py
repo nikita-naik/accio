@@ -426,3 +426,136 @@ def test_conftest_blocks_real_api_calls(tmp_path: Path):
 
     with pytest.raises(RuntimeError, match="real Anthropic API call"):
         accio.relevance._default_api_call("Profile.", "Prompt.")
+
+
+def _tier_by_title_api_call(tiers: dict[str, str], calls: list[list[str]], fail_when=None):
+    """Fake relevance API: judges each posting in the prompt by its title,
+    records which titles each call saw, and raises for a batch containing
+    the title `fail_when`."""
+    import re
+
+    def api_call(profile: str, prompt: str):
+        seen = re.findall(r"^\[(\d+)\] (.+?) at Anthropic", prompt, flags=re.M)
+        calls.append([title for _index, title in seen])
+        if fail_when is not None and fail_when in calls[-1]:
+            raise RuntimeError("simulated batch failure")
+
+        class _Block:
+            type = "tool_use"
+            input = {
+                "judgments": [
+                    {"index": int(index), "tier": tiers[title], "reason": "Fake."}
+                    for index, title in seen if title in tiers
+                ]
+            }
+
+        class _Response:
+            content = [_Block()]
+
+        return _Response()
+
+    return api_call
+
+
+def test_score_relevance_in_batches_sends_batches_of_twenty(tmp_path: Path):
+    from accio.relevance import score_relevance_in_batches
+
+    profile_path = tmp_path / "profile.md"
+    profile_path.write_text("Profile.")
+    shortlist = [_scored(f"Role {i:02d}", score=100 - i) for i in range(40)]
+    calls: list[list[str]] = []
+
+    score_relevance_in_batches(
+        shortlist, profile_path, api_call=_tier_by_title_api_call({}, calls), batch_size=20,
+    )
+
+    assert [len(batch) for batch in calls] == [20, 20]
+    assert calls[0][0] == "Role 00" and calls[1][0] == "Role 20"
+
+
+def test_score_relevance_in_batches_orders_by_tier_across_batches(tmp_path: Path):
+    from accio.relevance import score_relevance_in_batches
+
+    profile_path = tmp_path / "profile.md"
+    profile_path.write_text("Profile.")
+    shortlist = [
+        _scored("First Batch Worth", score=20.0),
+        _scored("First Batch Not", score=19.0),
+        _scored("Second Batch Strong Low", score=5.0),
+        _scored("Second Batch Strong High", score=6.0),
+    ]
+    tiers = {
+        "First Batch Worth": "worth considering",
+        "First Batch Not": "not a fit",
+        "Second Batch Strong Low": "strong fit",
+        "Second Batch Strong High": "strong fit",
+    }
+
+    ranked = score_relevance_in_batches(
+        shortlist, profile_path, api_call=_tier_by_title_api_call(tiers, []), batch_size=2,
+    )
+
+    assert [s.posting.title for s in ranked] == [
+        "Second Batch Strong High",
+        "Second Batch Strong Low",
+        "First Batch Worth",
+        "First Batch Not",
+    ]
+
+
+def test_score_relevance_in_batches_keeps_other_batch_when_one_fails(tmp_path: Path):
+    from accio.relevance import score_relevance_in_batches
+
+    profile_path = tmp_path / "profile.md"
+    profile_path.write_text("Profile.")
+    shortlist = [
+        _scored("Failed Batch A", score=30.0),
+        _scored("Failed Batch B", score=29.0),
+        _scored("Judged Not", score=2.0),
+        _scored("Judged Strong", score=1.0),
+    ]
+    tiers = {
+        "Failed Batch A": "strong fit",
+        "Failed Batch B": "strong fit",
+        "Judged Not": "not a fit",
+        "Judged Strong": "strong fit",
+    }
+
+    ranked = score_relevance_in_batches(
+        shortlist, profile_path,
+        api_call=_tier_by_title_api_call(tiers, [], fail_when="Failed Batch A"),
+        batch_size=2,
+    )
+
+    # Judged postings first by tier; the failed batch is unjudged, last.
+    assert [(s.posting.title, s.relevance_tier) for s in ranked] == [
+        ("Judged Strong", "strong fit"),
+        ("Judged Not", "not a fit"),
+        ("Failed Batch A", None),
+        ("Failed Batch B", None),
+    ]
+
+
+def test_score_relevance_in_batches_falls_back_to_score_order_when_all_fail(tmp_path: Path):
+    from accio.relevance import score_relevance_in_batches
+
+    shortlist = [_scored("A", 9.0), _scored("B", 8.0), _scored("C", 7.0)]
+
+    def failing(profile, prompt):
+        raise RuntimeError("down")
+
+    ranked = score_relevance_in_batches(
+        shortlist, tmp_path / "missing.md", api_call=failing, batch_size=2,
+    )
+
+    assert [s.posting.title for s in ranked] == ["A", "B", "C"]
+    assert all(s.relevance_tier is None for s in ranked)
+
+
+def test_score_relevance_in_batches_skips_api_for_empty_shortlist(tmp_path: Path):
+    from accio.relevance import score_relevance_in_batches
+
+    def must_not_call(profile, prompt):
+        raise AssertionError("called")
+
+    assert score_relevance_in_batches([], tmp_path / "p.md", api_call=must_not_call) == []

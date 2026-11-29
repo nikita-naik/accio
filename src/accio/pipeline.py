@@ -12,8 +12,9 @@ from accio.applications_log import read_application_log
 from accio.config import ConfigError, TargetConfig, load_targets
 from accio.dedup import filter_already_applied
 from accio.models import JobPosting
-from accio.relevance import score_relevance
+from accio.relevance import score_relevance_in_batches
 from accio.scoring import ScoredPosting, rank_postings
+from accio.shortlist import drop_excluded_locations, merge_same_role, select_shortlist
 from accio.sourcing.ashby import fetch_ashby_jobs
 from accio.sourcing.greenhouse import fetch_greenhouse_jobs
 from accio.sourcing.lever import fetch_lever_jobs
@@ -71,8 +72,18 @@ def run_pipeline(
     profile_path: Path = Path("data/relevance_profile.md"),
     today: date | None = None,
     relevance_api_call: Callable[[str, str], object] | None = None,
-    shortlist_size: int = 20,
+    shortlist_size: int = 40,
+    per_company_cap: int = 10,
+    relevance_batch_size: int = 20,
 ) -> list[ScoredPosting]:
+    """Source, rank and judge today's roles.
+
+    Postings in excluded locations are dropped, the same role posted in
+    several cities is merged into one, and the top shortlist_size roles (at
+    most per_company_cap per company) are judged for relevance in batches.
+    Returns the judged shortlist ordered by tier then score, followed by the
+    unjudged rest in score order.
+    """
     today = today or date.today()
     targets = load_targets(targets_path)
     postings = fetch_all_postings(targets)
@@ -80,9 +91,12 @@ def run_pipeline(
     fresh_postings = filter_already_applied(postings, log)
     ranked = rank_postings(fresh_postings, targets, today)
 
-    shortlist = ranked[:shortlist_size]
-    tail = ranked[shortlist_size:]
-    rescored_shortlist = score_relevance(shortlist, profile_path, api_call=relevance_api_call)
+    eligible = drop_excluded_locations(ranked, targets.location_rules)
+    roles = merge_same_role(eligible, targets.location_rules)
+    shortlist, tail = select_shortlist(roles, shortlist_size, per_company_cap)
+    rescored_shortlist = score_relevance_in_batches(
+        shortlist, profile_path, api_call=relevance_api_call, batch_size=relevance_batch_size,
+    )
     return rescored_shortlist + tail
 
 

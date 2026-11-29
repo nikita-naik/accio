@@ -203,6 +203,143 @@ def test_run_pipeline_only_relevance_scores_the_shortlist_not_the_tail(tmp_path:
     ]
 
 
+LOCATION_RULES_YAML = """
+location_rules:
+  preferred: [London]
+  low_priority: [San Francisco]
+  exclude_country: United States
+"""
+
+
+def _posting(company: str, title: str, location: str, posted=date(2026, 11, 26)) -> JobPosting:
+    return JobPosting(
+        source="greenhouse", company=company, title=title, department="Solutions",
+        location=location, url=f"https://x/{company}/{title}/{location}",
+        posted_date=posted, description=f"{title} description.",
+    )
+
+
+def _write_inputs(tmp_path: Path, targets_yaml: str) -> tuple[Path, Path, Path]:
+    targets_path = tmp_path / "targets.yaml"
+    targets_path.write_text(targets_yaml)
+    log_path = tmp_path / "applications_log.csv"
+    log_path.write_text(LOG_CSV)
+    profile_path = tmp_path / "relevance_profile.md"
+    profile_path.write_text("Test profile.")
+    return targets_path, log_path, profile_path
+
+
+def _failing_relevance(profile: str, prompt: str):
+    raise RuntimeError("relevance off for this test")
+
+
+def test_run_pipeline_applies_location_rules_and_merges_same_role(tmp_path: Path, monkeypatch):
+    targets_path, log_path, profile_path = _write_inputs(tmp_path, TARGETS_YAML + LOCATION_RULES_YAML)
+
+    def fake_greenhouse(company, board_token, fetch_json=None):
+        return [
+            _posting(company, "Solutions Architect", "Paris, France"),
+            _posting(company, "Solutions Architect", "London"),
+            _posting(company, "Solutions Architect", "Austin, TX"),
+            _posting(company, "Deployment Strategist", "Austin, TX"),
+            _posting(company, "Forward Deployed Engineer", "San Francisco, CA"),
+            _posting(company, "Applied AI Engineer", "Dublin"),
+        ]
+
+    monkeypatch.setattr(pipeline_module, "fetch_greenhouse_jobs", fake_greenhouse)
+    monkeypatch.setattr(pipeline_module, "fetch_lever_jobs", lambda *a, **k: [])
+
+    ranked = pipeline_module.run_pipeline(
+        targets_path=targets_path, log_path=log_path, profile_path=profile_path,
+        today=date(2026, 11, 27), relevance_api_call=_failing_relevance,
+    )
+
+    assert [(s.posting.title, s.posting.location) for s in ranked] == [
+        ("Solutions Architect", "London"),
+        ("Applied AI Engineer", "Dublin"),
+        ("Forward Deployed Engineer", "San Francisco, CA"),
+    ]
+    # Excluded locations are dropped before merging, so Austin is not listed.
+    assert ranked[0].posting.other_locations == ("Paris, France",)
+
+
+def test_run_pipeline_without_location_rules_keeps_us_postings(tmp_path: Path, monkeypatch):
+    targets_path, log_path, profile_path = _write_inputs(tmp_path, TARGETS_YAML)
+
+    def fake_greenhouse(company, board_token, fetch_json=None):
+        return [_posting(company, "Deployment Strategist", "Austin, TX")]
+
+    monkeypatch.setattr(pipeline_module, "fetch_greenhouse_jobs", fake_greenhouse)
+    monkeypatch.setattr(pipeline_module, "fetch_lever_jobs", lambda *a, **k: [])
+
+    ranked = pipeline_module.run_pipeline(
+        targets_path=targets_path, log_path=log_path, profile_path=profile_path,
+        today=date(2026, 11, 27), relevance_api_call=_failing_relevance,
+    )
+
+    assert [s.posting.location for s in ranked] == ["Austin, TX"]
+    assert not any(r.startswith("location priority") for r in ranked[0].reasons)
+
+
+def test_run_pipeline_reads_forty_in_two_batches_capped_per_company(tmp_path: Path, monkeypatch):
+    import re
+
+    companies = [f"Co{n}" for n in range(5)]
+    targets_yaml = (
+        "companies:\n"
+        + "".join(f"  - name: {c}\n    greenhouse_board_token: {c.lower()}\n" for c in companies)
+        + "locations: [London]\ntitles: [Solutions Architect]\ndepartments: [Solutions]\n"
+    )
+    targets_path, log_path, profile_path = _write_inputs(tmp_path, targets_yaml)
+
+    def fake_greenhouse(company, board_token, fetch_json=None):
+        # Co0 has the highest-scoring roles; without a cap it would fill the list.
+        posted = date(2026, 11, 26) if company == "Co0" else date(2026, 11, 1)
+        return [_posting(company, f"{company} Role {i:02d}", "Dublin", posted) for i in range(15)]
+
+    monkeypatch.setattr(pipeline_module, "fetch_greenhouse_jobs", fake_greenhouse)
+
+    calls: list[list[tuple[str, str]]] = []
+
+    def fake_relevance(profile: str, prompt: str):
+        seen = re.findall(r"^\[(\d+)\] (.+?) at (\S+) \(", prompt, flags=re.M)
+        calls.append([(title, company) for _i, title, company in seen])
+        strong_index = 0 if len(calls) == 2 else None
+
+        class _Block:
+            type = "tool_use"
+            input = {
+                "judgments": [
+                    {
+                        "index": int(i),
+                        "tier": "strong fit" if int(i) == strong_index else "not a fit",
+                        "reason": "Fake.",
+                    }
+                    for i, _title, _company in seen
+                ]
+            }
+
+        class _Response:
+            content = [_Block()]
+
+        return _Response()
+
+    ranked = pipeline_module.run_pipeline(
+        targets_path=targets_path, log_path=log_path, profile_path=profile_path,
+        today=date(2026, 11, 27), relevance_api_call=fake_relevance,
+    )
+
+    assert [len(batch) for batch in calls] == [20, 20]
+    read = [company for batch in calls for _title, company in batch]
+    assert max(read.count(c) for c in companies) == 10
+    # The one strong fit came from the second batch and still leads overall.
+    assert ranked[0].relevance_tier == "strong fit"
+    assert ranked[0].posting.title == calls[1][0][0]
+    # Nothing is lost: the unread roles follow the judged forty.
+    assert len(ranked) == 75
+    assert all(s.relevance_tier is None for s in ranked[40:])
+
+
 def test_fetch_all_postings_calls_correct_source_per_company(monkeypatch):
     from accio.config import CompanyTarget, TargetConfig
 

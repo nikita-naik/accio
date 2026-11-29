@@ -177,3 +177,29 @@ def score_relevance(
             exc_info=True,
         )
         return shortlist
+
+
+# Unjudged postings (their batch failed, or the model skipped them) sort
+# after every judged tier.
+_UNJUDGED_RANK = len(TIER_ORDER)
+
+
+def score_relevance_in_batches(
+    shortlist: list[ScoredPosting],
+    profile_path: Path,
+    api_call: Callable[[str, str], object] | None = None,
+    batch_size: int = 20,
+) -> list[ScoredPosting]:
+    """Judge the shortlist in batches of batch_size (the prompt and tool are
+    sized for about 20), then order everything by tier and then score across
+    batches. A failed batch falls back to unjudged without losing the
+    judgments of the others."""
+    judged: list[ScoredPosting] = []
+    for start in range(0, len(shortlist), batch_size):
+        judged.extend(
+            score_relevance(shortlist[start:start + batch_size], profile_path, api_call=api_call)
+        )
+    return sorted(
+        judged,
+        key=lambda s: (TIER_ORDER.get(s.relevance_tier, _UNJUDGED_RANK), -s.score),
+    )
