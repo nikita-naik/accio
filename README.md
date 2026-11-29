@@ -5,7 +5,8 @@
 Accio is the agent I built to run my job search. It finds the roles worth
 applying to, tailors my resume and cover letter to the best one, and texts
 me both for a yes or no. It works from a canon of my experience, so every
-claim traces back to something I wrote. It never hits submit.
+claim traces back to something I wrote. It's built to run once a day, and
+it never hits submit.
 
 A good application takes me a few hours, and most of that time is work a
 machine does well: finding the role, reading the description, and reshaping
@@ -41,7 +42,7 @@ question for me to answer before anything is sent.
 5. **Approve.** Text me a short summary and both PDFs. I reply in plain
    words: approve, reject, change something, or hold it for later.
 
-Each day that's about 7,000 open roles scanned, 80 descriptions read, and
+Each run is about 7,000 open roles scanned, 80 descriptions read, and
 one application in front of me.
 
 ## What it produces
