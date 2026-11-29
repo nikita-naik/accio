@@ -1,3 +1,4 @@
+import json
 import logging
 import sys
 from dataclasses import replace
@@ -42,8 +43,9 @@ from accio.messaging_state import (
     save_state,
 )
 from accio.models import JobPosting
-from accio.pdf_render import MaterialFiles, render_material_files
+from accio.pdf_render import MaterialFiles
 from accio.scoring import ScoredPosting
+from accio.resume_model import ResumeDocument, ResumeEntry, SkillLine, resume_to_dict
 from accio.tailoring import TailoredMaterials
 
 
@@ -59,8 +61,45 @@ def _posting(title: str = "Solutions Architect") -> JobPosting:
     )
 
 
-def _materials() -> TailoredMaterials:
+class _FakeTextBlock:
+    def __init__(self, text: str):
+        self.type = "text"
+        self.text = text
+
+
+class _FakeTextResponse:
+    def __init__(self, text: str, stop_reason: str = "end_turn"):
+        self.content = [_FakeTextBlock(text)]
+        self.stop_reason = stop_reason
+
+
+def _must_not_be_called(*args, **kwargs):
+    raise AssertionError("should not be called")
+
+
+def _resume_doc(body: str = "resume") -> ResumeDocument:
+    return ResumeDocument(
+        name="Jane Doe", link="https://example.com/in/jane", contact=["jane@example.com"],
+        tldr="Summary.", skills=[SkillLine("Skills", "python")],
+        experience=[
+            ResumeEntry("Acme", "Analytics Lead", ["Analytics Lead", "Solutions Lead"], ["2024 — Present"], [body]),
+            ResumeEntry("Beta", "Analyst", ["Analyst"], ["2020 — 2024"], ["Did a thing"]),
+        ],
+        education=[ResumeEntry("Example University", "BSc", ["BSc"], ["2018"], [])],
+    )
+
+
+def _tm(resume_text="resume", cover_letter_text="letter", question_answers=None, summary="", notes=None) -> TailoredMaterials:
+    """Materials whose resume carries `resume_text` as its first bullet."""
     return TailoredMaterials(
+        resume=_resume_doc(resume_text), cover_letter_subject="Subject: Application",
+        cover_letter_text=cover_letter_text, question_answers=question_answers or [],
+        attention_summary=summary, layout_notes=notes or [],
+    )
+
+
+def _materials() -> TailoredMaterials:
+    return _tm(
         resume_text="resume", cover_letter_text="letter",
         question_answers=[("Why us?", "Because...")],
     )
@@ -1300,7 +1339,7 @@ def test_main_dispatches_send_action_with_recipient_and_default_paths(monkeypatc
     assert check_calls == []
     assert len(send_calls) == 1
     args, kwargs = send_calls[0]
-    assert kwargs == {"outbox_dir": None}
+    assert kwargs == {"outbox_dir": None, "baseline_path": None, "voice_samples_dir": None}
     assert args == (
         Path("data/targets.yaml"),
         Path("data/applications_log.csv"),
@@ -1327,7 +1366,7 @@ def test_main_dispatches_check_replies_action_with_recipient_and_default_paths(m
     assert send_calls == []
     assert len(check_calls) == 1
     args, kwargs = check_calls[0]
-    assert kwargs == {"outbox_dir": None}
+    assert kwargs == {"outbox_dir": None, "baseline_path": None, "voice_samples_dir": None}
     assert args == (
         Path("data/messaging_state.json"),
         Path("data/repository-resume.md"),
@@ -1629,7 +1668,7 @@ def test_run_check_replies_step_hold_on_top_pick_falls_through_to_clarification(
 @pytest.mark.parametrize("kind", ["top_pick", "backlog_offer"])
 def test_run_check_replies_step_approve_records_an_approved_decision(tmp_path, monkeypatch, kind):
     state_path = tmp_path / "state.json"
-    materials = TailoredMaterials(resume_text="exact resume", cover_letter_text="exact letter", question_answers=[("Q", "A")])
+    materials = _tm(resume_text="exact resume", cover_letter_text="exact letter", question_answers=[("Q", "A")])
     pending = PendingDecision(posting=_posting("Approved Role"), materials=materials, remaining_pool=[], kind=kind, sent_at="2026-11-29T09:00:00+00:00")
     earlier = ApprovedDecision(posting=_posting("Earlier"), materials=_materials(), approved_at="2026-11-28T10:00:00+00:00")
     save_state(MessagingState(pending=pending, backlog=[], queued_offers=[], last_checked_at=None, approved=[earlier]), state_path)
@@ -1807,7 +1846,7 @@ def _scored() -> ScoredPosting:
 
 def test_format_decision_message_matches_the_agreed_layout():
     scored = _scored()
-    materials = TailoredMaterials(
+    materials = _tm(
         resume_text="A [GAP: no Spark experience] B [GAP: team size unknown]",
         cover_letter_text="C [GAP: why this city]", question_answers=[],
     )
@@ -1817,33 +1856,27 @@ def test_format_decision_message_matches_the_agreed_layout():
         f"{posting.company} · {posting.location}\n"
         f"{posting.url}\n\n"
         "Why: strong fit. Great match.\n\n"
-        "Needs your attention: 2 gaps in the resume, 1 gap in the cover letter\n"
-        "- resume: no Spark experience\n"
-        "- resume: team size unknown\n"
-        "- cover letter: why this city\n\n"
+        "Needs your attention (3 gaps): 2 gaps in the resume and 1 in the cover letter.\n\n"
         "Reply: approve / reject / or tell me what to change\n\n"
         "Attached: resume.pdf and cover_letter.pdf. If they're missing, tell me."
     )
 
 
 def test_format_decision_message_omits_gap_block_when_there_are_none():
-    message = format_decision_message(_scored(), TailoredMaterials("clean", "clean", []))
+    message = format_decision_message(_scored(), _tm("clean", "clean", []))
     assert "Needs your attention" not in message
 
 
-def test_format_decision_message_counts_only_the_side_that_has_gaps():
-    message = format_decision_message(_scored(), TailoredMaterials("[GAP: a] [GAP: b] [GAP: c]", "clean", []))
-    assert "Needs your attention: 3 gaps in the resume\n" in message
 
 
 def test_format_decision_message_never_contains_resume_or_cover_letter_text():
-    materials = TailoredMaterials("UNIQUE-RESUME-BODY", "UNIQUE-LETTER-BODY", [])
+    materials = _tm("UNIQUE-RESUME-BODY", "UNIQUE-LETTER-BODY", [])
     message = format_decision_message(_scored(), materials)
     assert "UNIQUE-RESUME-BODY" not in message and "UNIQUE-LETTER-BODY" not in message
 
 
 def test_format_decision_message_includes_answers_when_present():
-    materials = TailoredMaterials("r", "c", [("Why us?", "Because.")])
+    materials = _tm("r", "c", [("Why us?", "Because.")])
     message = format_decision_message(_scored(), materials)
     assert "Your answers to the application questions:\nWhy us?\nBecause." in message
 
@@ -1858,10 +1891,6 @@ def test_format_decision_message_shows_reason_alone_without_a_tier():
     assert "Why: list match: +5.0\n" in format_decision_message(scored, _materials())
 
 
-def test_gap_line_is_capped_at_120_characters():
-    materials = TailoredMaterials(f"[GAP: {'x' * 300}]", "c", [])
-    line = next(l for l in format_decision_message(_scored(), materials).splitlines() if l.startswith("- resume:"))
-    assert len(line) == len("- resume: ") + 120 and line.endswith("…")
 
 
 def test_format_backlog_offer_message_offers_submit_or_hold():
@@ -1912,7 +1941,7 @@ def _write_archives(tmp_path):
 
 
 def _save_pending_with_rendered_files(tmp_path, kind="top_pick", remaining_pool=()):
-    files = render_material_files(_materials(), tmp_path / "outbox" / "2026-11-29-anthropic-top-pick")
+    files = messaging._render(_materials(), tmp_path / "outbox" / "2026-11-29-anthropic-top-pick")
     pending = PendingDecision(
         posting=_posting("Top Pick"), materials=_materials(), remaining_pool=list(remaining_pool),
         kind=kind, sent_at="2026-11-29T09:00:00+00:00", files=files,
@@ -2107,7 +2136,7 @@ def test_main_passes_outbox_to_both_steps(monkeypatch, action, step_name):
     monkeypatch.setattr(messaging_module, step_name, lambda *a, **k: calls.append(k))
     monkeypatch.setattr(sys, "argv", ["accio", action, "--outbox", "/tmp/o"])
     messaging_module.main()
-    assert calls == [{"outbox_dir": Path("/tmp/o")}]
+    assert calls[0]["outbox_dir"] == Path("/tmp/o")
 
 
 import sqlite3
@@ -2255,23 +2284,10 @@ def test_conftest_blocks_real_attachment_status_call():
 from datetime import datetime, timezone
 
 
-def test_gaps_in_application_answers_are_counted_and_listed():
-    materials = TailoredMaterials("clean", "clean", [("Why us?", "Because [GAP: no stated reason]"), ("Salary?", "[GAP: not in archive]")])
-    message = format_decision_message(_scored(), materials)
-    assert "Needs your attention: 2 gaps in the answers\n" in message
-    assert "- answers: no stated reason\n- answers: not in archive" in message
 
 
-def test_unfilled_placeholders_are_listed_even_without_gaps():
-    materials = TailoredMaterials("Jane Doe\n[Email] · [Phone]", "clean", [])
-    message = format_decision_message(_scored(), materials)
-    assert "Needs your attention:\n- resume: unfilled placeholder [Email]\n- resume: unfilled placeholder [Phone]" in message
 
 
-def test_characters_the_pdf_cannot_show_are_listed():
-    materials = TailoredMaterials("Shipped 🚀 for 東京", "clean", [])
-    message = format_decision_message(_scored(), materials)
-    assert "- resume: characters the PDF can't show (printed as ?): 🚀 東 京" in message
 
 
 def test_every_materials_message_says_what_is_attached():
@@ -2386,8 +2402,8 @@ def test_failed_edit_resend_keeps_pending_on_the_pdfs_the_user_last_saw(tmp_path
 
 def test_approved_pdfs_survive_a_same_day_offer_for_the_same_company_and_title(tmp_path, monkeypatch):
     london = _posting("Solutions Architect")
-    london_materials = TailoredMaterials("RESUME FOR LONDON", "letter", [])
-    files = render_material_files(london_materials, messaging.outbox_folder(tmp_path / "outbox", london, "2026-11-29T09:00:00+00:00"))
+    london_materials = _tm("RESUME FOR LONDON", "letter", [])
+    files = messaging._render(london_materials, messaging.outbox_folder(tmp_path / "outbox", london, "2026-11-29T09:00:00+00:00"))
     new_york = replace(london, location="New York", url="https://example.com/2")
     offer = ScoredPosting(posting=new_york, score=15.0, reasons=[], relevance_tier="strong fit")
     state_path = tmp_path / "state.json"
@@ -2396,7 +2412,7 @@ def test_approved_pdfs_survive_a_same_day_offer_for_the_same_company_and_title(t
         backlog=[], queued_offers=[offer], last_checked_at=None,
     ), state_path)
     _classified(monkeypatch, "approve")
-    monkeypatch.setattr(messaging, "tailor_top_pick", lambda *a, **k: TailoredMaterials("RESUME FOR NEW YORK", "letter", []))
+    monkeypatch.setattr(messaging, "tailor_top_pick", lambda *a, **k: _tm("RESUME FOR NEW YORK", "letter", []))
     messaging.run_check_replies_step(
         state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
         query_call=_one_reply("yes"), send_call=lambda t, r: None, send_file_call=lambda p, r: None, confirm_call=_no_confirm,
@@ -2406,3 +2422,160 @@ def test_approved_pdfs_survive_a_same_day_offer_for_the_same_company_and_title(t
     assert "RESUME FOR LONDON" in _pdf_text(state.approved[-1].files.resume_pdf)
     assert "RESUME FOR NEW YORK" in _pdf_text(state.pending.files.resume_pdf)
     assert state.approved[-1].files != state.pending.files
+
+
+def test_message_shows_summary_and_count_not_a_list():
+    materials = _tm("[GAP: no Spark] [GAP: no Java]", summary="Mostly missing platform experience.")
+    message = format_decision_message(_scored(), materials)
+    assert "Needs your attention (2 gaps): Mostly missing platform experience." in message
+    assert "- resume:" not in message and "no Spark" not in message
+
+
+def test_message_uses_fallback_when_summary_is_empty():
+    message = format_decision_message(_scored(), _tm("[GAP: a]"))
+    assert "Needs your attention (1 gap): 1 gap in the resume.\n" in message
+
+
+def test_message_counts_gaps_in_answers():
+    materials = _tm("clean", "clean", [("Why us?", "Because [GAP: no stated reason]"), ("Salary?", "[GAP: not in archive]")])
+    assert "Needs your attention (2 gaps): 2 gaps in the answers." in format_decision_message(_scored(), materials)
+
+
+def test_message_reports_placeholders_and_unprintable_characters_without_a_gap_count():
+    materials = _tm("Shipped 🚀 for [Client]", "clean")
+    message = format_decision_message(_scored(), materials)
+    assert "Needs your attention: 1 unfilled placeholder; 1 character the PDF can't print." in message
+
+
+def test_message_reports_layout_notes():
+    message = format_decision_message(_scored(), _tm(notes=["resume still runs to 2 pages"]))
+    assert "Needs your attention: resume still runs to 2 pages." in message
+
+
+def test_message_has_no_attention_block_when_nothing_needs_it():
+    assert "Needs your attention" not in format_decision_message(_scored(), _tm("clean", "clean"))
+
+
+def test_message_never_truncates():
+    summary = ("word " * 200).strip()
+    assert summary in format_decision_message(_scored(), _tm("[GAP: a]", summary=summary))
+
+
+def test_message_names_changed_titles_and_marks_new_ones():
+    baseline = _resume_doc()
+    resume = replace(baseline, experience=[
+        replace(baseline.experience[0], title="Solutions Lead"),
+        replace(baseline.experience[1], title="Chief Wizard"),
+    ])
+    materials = replace(_tm(), resume=resume)
+    message = format_decision_message(_scored(), materials, baseline)
+    assert "Titles used: Acme as Solutions Lead; Beta as Chief Wizard (new)" in message
+
+
+def test_message_has_no_titles_line_when_unchanged_or_without_a_baseline():
+    assert "Titles used" not in format_decision_message(_scored(), _tm(), _resume_doc())
+    assert "Titles used" not in format_decision_message(_scored(), _tm())
+
+
+def test_resume_edit_is_refitted_and_resummarised_before_resend(tmp_path, monkeypatch):
+    state_path, files = _save_pending_with_rendered_files(tmp_path)
+    events, send_call, send_file_call = _recorder()
+    _classified(monkeypatch, "edit", edit_target="resume", feedback="lead with pricing")
+    order = []
+    revised = _resume_doc("REVISED BULLET [GAP: pricing depth]")
+
+    def fake_revise(posting, baseline, resume_archive, previous, feedback, api_call=None):
+        order.append(("revise", feedback, previous.experience[0].bullets[0]))
+        return revised
+
+    def fake_fit(doc, posting, resume_archive, api_call=None, **kwargs):
+        order.append(("fit", doc.experience[0].bullets[0]))
+        return doc, ["1 line still ends short"]
+
+    monkeypatch.setattr(messaging, "revise_resume", fake_revise)
+    monkeypatch.setattr(messaging, "fit_resume_to_page", fake_fit)
+    _write_archives(tmp_path)
+    messaging.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=_one_reply("lead with pricing"), send_call=send_call, send_file_call=send_file_call, confirm_call=_no_confirm,
+        summary_api_call=lambda s, p: _FakeTextResponse("Pricing depth is unsupported."),
+        outbox_dir=tmp_path / "outbox", now="2026-11-29T10:00:00+00:00",
+    )
+    assert order == [("revise", "lead with pricing", "resume"), ("fit", "REVISED BULLET [GAP: pricing depth]")]
+    assert [e[0] for e in events] == ["text", "file", "file"]
+    assert "Needs your attention (1 gap): Pricing depth is unsupported." in events[0][1]
+    pending = load_state(state_path).pending
+    assert pending.materials.resume == revised and pending.materials.layout_notes == ["1 line still ends short"]
+    assert "REVISED BULLET" in _pdf_text(pending.files.resume_pdf) and pending.files != files
+
+
+def test_cover_letter_edit_is_refitted_before_resend(tmp_path, monkeypatch):
+    state_path, _files = _save_pending_with_rendered_files(tmp_path)
+    _classified(monkeypatch, "edit", edit_target="cover_letter", feedback="shorter")
+    order = []
+    monkeypatch.setattr(messaging, "revise_cover_letter", lambda *a, **k: order.append("revise") or "REVISED LETTER")
+
+    def fake_fit(body, subject, name, posting, voice_samples, api_call=None, **kwargs):
+        order.append(("fit", body, subject, name))
+        return "FITTED LETTER", []
+
+    monkeypatch.setattr(messaging, "fit_cover_letter_to_page", fake_fit)
+    _write_archives(tmp_path)
+    messaging.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=_one_reply("shorter"), send_call=lambda t, r: None, send_file_call=lambda p, r: None, confirm_call=_no_confirm,
+        summary_api_call=_must_not_be_called,
+        outbox_dir=tmp_path / "outbox", now="2026-11-29T10:00:00+00:00",
+    )
+    assert order == ["revise", ("fit", "REVISED LETTER", "Subject: Application", "Jane Doe")]
+    pending = load_state(state_path).pending
+    assert pending.materials.cover_letter_text == "FITTED LETTER"
+    assert "FITTED LETTER" in _pdf_text(pending.files.cover_letter_pdf)
+
+
+def test_send_step_passes_baseline_and_voice_samples_to_tailoring(tmp_path, monkeypatch):
+    captured = {}
+
+    def fake_tailor(top_pick, resume_archive_path, answers_archive_path, baseline_path, voice_samples_dir, **kwargs):
+        captured["baseline"] = baseline_path
+        captured["voice"] = voice_samples_dir
+        return _materials()
+
+    monkeypatch.setattr(messaging, "run_pipeline", lambda *a, **k: [_scored()])
+    monkeypatch.setattr(messaging, "tailor_top_pick", fake_tailor)
+    messaging.run_send_step(
+        tmp_path / "t", tmp_path / "l", tmp_path / "p", tmp_path / "r", tmp_path / "a",
+        tmp_path / "state.json", "user@example.com",
+        send_call=lambda t, r: None, send_file_call=lambda p, r: None, confirm_call=_no_confirm,
+        outbox_dir=tmp_path / "outbox", baseline_path=tmp_path / "base.json", voice_samples_dir=tmp_path / "voice",
+    )
+    assert captured == {"baseline": tmp_path / "base.json", "voice": tmp_path / "voice"}
+
+
+def test_send_step_names_changed_titles_using_the_baseline_file(tmp_path, monkeypatch):
+    baseline = _resume_doc()
+    (tmp_path / "base.json").write_text(json.dumps(resume_to_dict(baseline)))
+    tailored = replace(_materials(), resume=replace(baseline, experience=[
+        replace(baseline.experience[0], title="Solutions Lead"), baseline.experience[1],
+    ]))
+    monkeypatch.setattr(messaging, "run_pipeline", lambda *a, **k: [_scored()])
+    monkeypatch.setattr(messaging, "tailor_top_pick", lambda *a, **k: tailored)
+    texts = []
+    messaging.run_send_step(
+        tmp_path / "t", tmp_path / "l", tmp_path / "p", tmp_path / "r", tmp_path / "a",
+        tmp_path / "state.json", "user@example.com",
+        send_call=lambda t, r: texts.append(t), send_file_call=lambda p, r: None, confirm_call=_no_confirm,
+        outbox_dir=tmp_path / "outbox", baseline_path=tmp_path / "base.json",
+    )
+    assert "Titles used: Acme as Solutions Lead" in texts[0]
+
+
+@pytest.mark.parametrize("action,step_name", [("send", "run_send_step"), ("check-replies", "run_check_replies_step")])
+def test_main_passes_baseline_and_voice_samples(monkeypatch, action, step_name):
+    monkeypatch.setenv("ACCIO_RECIPIENT_HANDLE", "user@example.com")
+    monkeypatch.setattr(messaging_module, "_load_dotenv", lambda *a, **k: None)
+    calls = []
+    monkeypatch.setattr(messaging_module, step_name, lambda *a, **k: calls.append(k))
+    monkeypatch.setattr(sys, "argv", ["accio", action, "--baseline", "/tmp/b.json", "--voice-samples", "/tmp/voice"])
+    messaging_module.main()
+    assert calls[0]["baseline_path"] == Path("/tmp/b.json") and calls[0]["voice_samples_dir"] == Path("/tmp/voice")

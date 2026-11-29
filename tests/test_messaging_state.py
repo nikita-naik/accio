@@ -17,6 +17,7 @@ from accio.messaging_state import (
 from accio.models import JobPosting
 from accio.pdf_render import MaterialFiles
 from accio.scoring import ScoredPosting
+from accio.resume_model import ResumeDocument, ResumeEntry, SkillLine
 from accio.tailoring import TailoredMaterials
 
 
@@ -28,8 +29,29 @@ def _posting(title: str = "Solutions Architect") -> JobPosting:
     )
 
 
-def _materials() -> TailoredMaterials:
+def _resume_doc(body: str = "resume") -> ResumeDocument:
+    return ResumeDocument(
+        name="Jane Doe", link="https://example.com/in/jane", contact=["jane@example.com"],
+        tldr="Summary.", skills=[SkillLine("Skills", "python")],
+        experience=[
+            ResumeEntry("Acme", "Analytics Lead", ["Analytics Lead", "Solutions Lead"], ["2024 — Present"], [body]),
+            ResumeEntry("Beta", "Analyst", ["Analyst"], ["2020 — 2024"], ["Did a thing"]),
+        ],
+        education=[ResumeEntry("Example University", "BSc", ["BSc"], ["2018"], [])],
+    )
+
+
+def _tm(resume_text="resume", cover_letter_text="letter", question_answers=None, summary="", notes=None) -> TailoredMaterials:
+    """Materials whose resume carries `resume_text` as its first bullet."""
     return TailoredMaterials(
+        resume=_resume_doc(resume_text), cover_letter_subject="Subject: Application",
+        cover_letter_text=cover_letter_text, question_answers=question_answers or [],
+        attention_summary=summary, layout_notes=notes or [],
+    )
+
+
+def _materials() -> TailoredMaterials:
+    return _tm(
         resume_text="resume", cover_letter_text="letter",
         question_answers=[("Why us?", "Because...")],
     )
@@ -183,3 +205,30 @@ def test_state_written_before_pdf_paths_existed_loads_with_files_none(tmp_path):
     assert state.pending.files is None
     assert state.backlog[0].files is None
     assert state.approved[0].files is None
+
+
+def test_structured_materials_round_trip_through_saved_state(tmp_path):
+    materials = _tm("Bullet with [GAP: x]", "Letter body.", [("Why us?", "Because.")], summary="One gap.", notes=["1 line still ends short"])
+    state = MessagingState(
+        pending=PendingDecision(_posting(), materials, [], "top_pick", "2026-11-29T09:00:00+00:00"),
+        backlog=[], queued_offers=[], last_checked_at=None,
+    )
+    path = tmp_path / "state.json"
+    save_state(state, path)
+    loaded = load_state(path).pending.materials
+    assert loaded == materials
+    assert loaded.resume.experience[0].title_options == ["Analytics Lead", "Solutions Lead"]
+    assert loaded.cover_letter_subject == "Subject: Application" and loaded.layout_notes == ["1 line still ends short"]
+
+
+def test_state_from_an_older_version_fails_with_instructions(tmp_path):
+    path = tmp_path / "state.json"
+    save_state(MessagingState(
+        pending=PendingDecision(_posting(), _materials(), [], "top_pick", "2026-11-29T09:00:00+00:00"),
+        backlog=[], queued_offers=[], last_checked_at=None,
+    ), path)
+    data = json.loads(path.read_text())
+    data["pending"]["materials"] = {"resume_text": "old", "cover_letter_text": "old", "question_answers": []}
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="older version.*Move it aside"):
+        load_state(path)

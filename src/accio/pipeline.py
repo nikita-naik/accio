@@ -107,6 +107,8 @@ def main() -> None:
     parser.add_argument("--profile", type=Path, default=Path("data/relevance_profile.md"))
     parser.add_argument("--top", type=int, default=5)
     parser.add_argument("--resume-archive", type=Path, default=Path("data/repository-resume.md"))
+    parser.add_argument("--baseline", type=Path, default=Path("data/baseline-resume.json"))
+    parser.add_argument("--voice-samples", type=Path, default=Path("data/voice-samples"))
     parser.add_argument("--answers-archive", type=Path, default=Path("data/repository-application-answers.md"))
     args = parser.parse_args()
 
@@ -132,7 +134,9 @@ def main() -> None:
 
     if ranked:
         try:
-            materials = tailor_top_pick(ranked[0], args.resume_archive, args.answers_archive)
+            materials = tailor_top_pick(
+                ranked[0], args.resume_archive, args.answers_archive, args.baseline, args.voice_samples,
+            )
         except Exception as exc:
             print(f"Tailoring failed: {exc}", file=sys.stderr)
         else:

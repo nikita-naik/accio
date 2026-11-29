@@ -1,3 +1,4 @@
+from dataclasses import replace
 import os
 import sys
 from datetime import date
@@ -434,13 +435,19 @@ def test_main_tails_top_pick_after_successful_run(tmp_path, monkeypatch, capsys)
     monkeypatch.setattr(
         tailoring_module, "fetch_application_questions", lambda posting: []
     )
-    monkeypatch.setattr(
-        tailoring_module, "generate_resume",
-        lambda posting, archive, api_call=None: "DRAFTED RESUME TEXT",
-    )
+    from accio.resume_model import load_baseline
+
+    drafted = load_baseline(Path("data/.example/baseline-resume.json"))
+    drafted = replace(drafted, tldr="DRAFTED RESUME TEXT")
+    monkeypatch.setattr(tailoring_module, "generate_resume", lambda posting, baseline, archive, api_call=None: drafted)
+    monkeypatch.setattr(tailoring_module, "fit_resume_to_page", lambda doc, posting, archive, api_call=None: (doc, []))
     monkeypatch.setattr(
         tailoring_module, "generate_cover_letter",
-        lambda posting, r_archive, a_archive, resume, api_call=None: "DRAFTED LETTER TEXT",
+        lambda posting, r_archive, a_archive, resume, voice, api_call=None: "DRAFTED LETTER TEXT",
+    )
+    monkeypatch.setattr(
+        tailoring_module, "fit_cover_letter_to_page",
+        lambda body, subject, name, posting, voice, api_call=None: (body, []),
     )
     monkeypatch.setattr(
         "sys.argv",
@@ -448,6 +455,7 @@ def test_main_tails_top_pick_after_successful_run(tmp_path, monkeypatch, capsys)
             "accio", "--targets", str(targets_path), "--log", str(log_path),
             "--profile", str(profile_path), "--resume-archive", str(resume_path),
             "--answers-archive", str(answers_path),
+            "--baseline", "data/.example/baseline-resume.json", "--voice-samples", str(tmp_path / "voice"),
         ],
     )
 

@@ -34,6 +34,8 @@ def _block_real_anthropic_api_calls(monkeypatch, tmp_path):
     monkeypatch.setattr(accio.relevance, "_default_api_call", _blocked_api_call)
     monkeypatch.setattr(accio.tailoring, "_default_text_api_call", _blocked_api_call)
     monkeypatch.setattr(accio.tailoring, "_default_answers_api_call", _blocked_api_call)
+    monkeypatch.setattr(accio.tailoring, "_default_resume_api_call", _blocked_api_call)
+    monkeypatch.setattr(accio.tailoring, "_default_summary_api_call", _blocked_api_call)
     monkeypatch.setattr(accio.messaging, "_default_send_call", _blocked_send_call)
     monkeypatch.setattr(accio.messaging, "_default_query_call", _blocked_query_call)
     monkeypatch.setattr(accio.messaging, "_default_send_file_call", _blocked_send_file_call)
