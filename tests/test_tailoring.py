@@ -836,3 +836,18 @@ def test_tailor_top_pick_gives_confirmed_facts_to_the_model(tmp_path, monkeypatc
         summary_api_call=lambda s, p: _FakeTextResponse(""), facts_path=tmp_path / "facts.md",
     )
     assert all("I am a British citizen." in prompt for prompt in prompts) and len(prompts) == 2
+
+
+# ---- titles come only from the owner's list
+
+def test_apply_resume_edit_replaces_a_title_outside_the_list_with_the_owners_own():
+    assert apply_resume_edit(_base(), _edit(first_title="Chief Wizard")).experience[0].title == "Analytics Lead"
+
+
+def test_apply_resume_edit_uses_the_listed_spelling_of_a_chosen_title():
+    assert apply_resume_edit(_base(), _edit(first_title="  solutions   lead ")).experience[0].title == "Solutions Lead"
+
+
+def test_resume_prompt_forbids_titles_outside_the_list():
+    prompt = tailoring.build_resume_prompt(_scored_posting().posting, _base(), "ARCHIVE")
+    assert "Never write a title that is not in the list" in prompt and "Propose a title" not in prompt

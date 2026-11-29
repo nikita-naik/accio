@@ -37,8 +37,9 @@ your own current resume, held as structured data in
 `data/baseline-resume.json`, and edits it for the role: rewording,
 reordering and dropping bullets. Employers, dates and education are never
 changed. Job titles come from your baseline; if you list alternative wordings
-for a role, the model may pick one, and any title that differs from your
-baseline is named in the approval message. It
+for a role, the model may pick one, and the approval message names any title
+that differs from your current one. It cannot write a title that is not on
+your list; anything else is replaced with your current title. It
 is laid out on one A4 page in a fixed format (centred name and contact line,
 TL;DR, Key Skills, Work Experience with dates on the right, Education).
 After layout, the code reports any overflow past one page and any bullet

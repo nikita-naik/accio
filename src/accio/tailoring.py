@@ -172,8 +172,8 @@ _RESUME_RULES = (
     "most for this role first.\n"
     "- Return every role and every school, in the same order. Dates, employers and schools are fixed "
     "and are not yours to change.\n"
-    "- For each role's title, choose the best fit from that role's title_options. Propose a title "
-    "outside the list only when none of them fits, and keep it a fair description of the same job.\n"
+    "- For each role's title, choose the best fit from that role's title_options. Never write a title "
+    "that is not in the list: anything else is replaced with the current one.\n"
     "- The resume must fit one A4 page, so keep the total length close to the current resume's.\n"
     "- Write bullets and skills lines so their last line is mostly full: a line that wraps to leave "
     "only a few words is wasted space. Extend it with relevant, supported detail or tighten it.\n"
@@ -220,6 +220,19 @@ def _identity(heading: str, dates: str) -> tuple[str, str]:
     return normalise(heading), normalise(dates)
 
 
+def _listed_title(raw_title: str, base: ResumeEntry) -> str:
+    """The owner's own wording of the chosen title.
+
+    A title is a claim about the owner, so the model may only choose among
+    the ones they listed for the role; anything else falls back to theirs.
+    """
+    wanted = _clean(raw_title).casefold()
+    for option in [base.title, *base.title_options]:
+        if option.casefold() == wanted:
+            return option
+    return base.title
+
+
 def apply_resume_edit(baseline: ResumeDocument, tool_input: dict) -> ResumeDocument:
     """The baseline with the model's edits applied.
 
@@ -254,7 +267,7 @@ def apply_resume_edit(baseline: ResumeDocument, tool_input: dict) -> ResumeDocum
         if base.bullets and not bullets:
             raise ValueError(f"The edit left {base.heading} with no bullets")
         experience.append(ResumeEntry(
-            heading=base.heading, title=_clean(raw_title) or base.title,
+            heading=base.heading, title=_listed_title(raw_title, base),
             title_options=base.title_options, date_lines=base.date_lines, bullets=bullets,
         ))
     education = [
