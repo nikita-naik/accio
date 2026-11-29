@@ -1930,7 +1930,7 @@ def test_format_decision_message_matches_the_agreed_layout():
         "Why: Strong fit. Great match.\n\n"
         "Needs your attention (3 gaps): 2 gaps in the resume and 1 in the cover letter.\n\n"
         "Reply: approve / reject / or tell me what to change\n\n"
-        "Attached: resume.pdf and cover_letter.pdf. If they're missing, tell me."
+        "Attached: your resume and cover letter as PDFs. If they're missing, tell me."
     )
 
 
@@ -1968,20 +1968,20 @@ def test_format_decision_message_shows_reason_alone_without_a_tier():
 def test_format_backlog_offer_message_offers_submit_or_hold():
     message = format_backlog_offer_message(_scored(), _materials())
     assert message.startswith("Also cleared the bar today: Solutions Architect\n")
-    assert message.endswith("Reply: submit today / hold in backlog / or tell me what to change\n\nAttached: resume.pdf and cover_letter.pdf. If they're missing, tell me.")
+    assert message.endswith("Reply: submit today / hold in backlog / or tell me what to change\n\nAttached: your resume and cover letter as PDFs. If they're missing, tell me.")
 
 
 def test_format_backlog_offer_message_from_entry_has_no_why_block():
     entry = BacklogEntry(posting=_posting("Role B"), materials=_materials(), added_at="2026-11-28T09:00:00+00:00")
     message = format_backlog_offer_message_from_entry(entry)
     assert message.startswith("From your backlog: Role B\n") and "Why:" not in message
-    assert message.endswith("Reply: submit today / hold in backlog / or tell me what to change\n\nAttached: resume.pdf and cover_letter.pdf. If they're missing, tell me.")
+    assert message.endswith("Reply: submit today / hold in backlog / or tell me what to change\n\nAttached: your resume and cover letter as PDFs. If they're missing, tell me.")
 
 
 def test_format_revision_message_names_what_changed():
     message = format_revision_message(_posting(), _materials(), "cover_letter")
     assert message.startswith("Updated cover letter for Solutions Architect at Anthropic\n")
-    assert message.endswith("Reply: approve / reject / or tell me what else to change\n\nAttached: resume.pdf and cover_letter.pdf. If they're missing, tell me.")
+    assert message.endswith("Reply: approve / reject / or tell me what else to change\n\nAttached: your resume and cover letter as PDFs. If they're missing, tell me.")
 
 
 from pypdf import PdfReader
@@ -2050,7 +2050,8 @@ def test_run_send_step_sends_pdfs_and_records_their_paths(tmp_path, monkeypatch)
         now="2026-11-29T09:00:00+00:00",
     )
     assert events[0][0] == "text" and events[0][1].startswith("Today's pick: ")
-    assert events[1:] == [("file", "resume.pdf"), ("file", "cover_letter.pdf")]
+    assert [kind for kind, _ in events[1:]] == ["file", "file"]
+    assert events[1][1].endswith("_resume.pdf") and events[2][1].endswith("_cover-letter.pdf")
     files = load_state(tmp_path / "state.json").pending.files
     assert Path(files.resume_pdf).exists() and Path(files.cover_letter_pdf).exists()
     pick_folder = Path(files.resume_pdf).parent
@@ -2361,7 +2362,7 @@ from datetime import datetime, timezone
 
 
 def test_every_materials_message_says_what_is_attached():
-    line = "Attached: resume.pdf and cover_letter.pdf. If they're missing, tell me."
+    line = "Attached: your resume and cover letter as PDFs. If they're missing, tell me."
     entry = BacklogEntry(posting=_posting(), materials=_materials(), added_at="2026-11-28T09:00:00+00:00")
     for message in (
         format_decision_message(_scored(), _materials()),

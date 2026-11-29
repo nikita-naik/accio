@@ -282,7 +282,7 @@ def test_fit_cover_letter_reports_more_than_one_page_at_the_floor():
 
 def test_render_material_files_writes_exactly_named_pdfs(tmp_path):
     files = render_material_files(_doc(), "Subject: X", "Body.", tmp_path / "pick")
-    assert Path(files.resume_pdf).name == "resume.pdf" and Path(files.cover_letter_pdf).name == "cover_letter.pdf"
+    assert Path(files.resume_pdf).name == "jane-doe_resume.pdf" and Path(files.cover_letter_pdf).name == "jane-doe_cover-letter.pdf"
     assert Path(files.resume_pdf).is_absolute()
     assert "Jane Doe" in _pdf_text(files.resume_pdf) and "Dear Hiring Team," in _pdf_text(files.cover_letter_pdf)
 
@@ -292,7 +292,7 @@ def test_render_material_files_keeps_only_the_latest_version(tmp_path):
     second = render_material_files(_doc(), "Subject: X", "Second body.", tmp_path / "pick")
     assert first == second and Path(second.resume_pdf).parent == (tmp_path / "pick").resolve()
     assert "Second body." in _pdf_text(second.cover_letter_pdf)
-    assert sorted(f.name for f in (tmp_path / "pick").iterdir()) == ["cover_letter.pdf", "resume.pdf"]
+    assert sorted(f.name for f in (tmp_path / "pick").iterdir()) == ["jane-doe_cover-letter.pdf", "jane-doe_resume.pdf"]
 
 
 def test_layout_report_is_a_plain_value():
@@ -314,3 +314,15 @@ def test_resume_model_keeps_gaps_with_no_place_on_the_page():
 
     doc = replace(_doc(), unplaced_gaps=["Paris relocation"])
     assert resume_from_dict(resume_to_dict(doc)) == doc and resume_from_dict(resume_to_dict(_doc())).unplaced_gaps == []
+
+
+def test_material_files_are_prefixed_with_the_owners_name(tmp_path):
+    files = render_material_files(_doc(), "Subject: X", "Body.", tmp_path / "pick")
+    assert Path(files.resume_pdf).name == "jane-doe_resume.pdf"
+    assert Path(files.cover_letter_pdf).name == "jane-doe_cover-letter.pdf"
+
+
+def test_material_file_names_fall_back_when_there_is_no_usable_name():
+    from accio.pdf_render import material_file_names
+    assert material_file_names("  ") == ("resume.pdf", "cover-letter.pdf")
+    assert material_file_names("Zoë O'Neil-Smith") == ("zoe-o-neil-smith_resume.pdf", "zoe-o-neil-smith_cover-letter.pdf")

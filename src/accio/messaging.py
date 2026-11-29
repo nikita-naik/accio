@@ -418,7 +418,7 @@ _OFFER_REPLY_LINE = "Reply: submit today / hold in backlog / or tell me what to 
 _REVISION_REPLY_LINE = "Reply: approve / reject / or tell me what else to change"
 # Without the materials in the text, a silently dropped attachment would
 # otherwise be invisible to the reader.
-_ATTACHMENTS_LINE = "Attached: resume.pdf and cover_letter.pdf. If they're missing, tell me."
+_ATTACHMENTS_LINE = "Attached: your resume and cover letter as PDFs. If they're missing, tell me."
 _EDIT_TARGET_NAMES = {
     "resume": "resume", "cover_letter": "cover letter", "answers": "answers",
     "materials": "resume and cover letter",
@@ -560,7 +560,7 @@ def format_attachments_failed_message() -> str:
 def format_attachment_warning() -> str:
     return (
         "Heads up: I couldn't confirm the PDFs were delivered. If you don't see "
-        "resume.pdf and cover_letter.pdf above, tell me."
+        "your resume and cover letter above, tell me."
     )
 
 

@@ -66,7 +66,7 @@ before approving.
 
 Reply: approve / reject / or tell me what to change
 
-Attached: resume.pdf and cover_letter.pdf. If they're missing, tell me.
+Attached: your resume and cover letter as PDFs. If they're missing, tell me.
 ```
 
 And the resume that comes with it. This one is shortened for illustration;

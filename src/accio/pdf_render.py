@@ -6,6 +6,7 @@ that reports page count and how full each item's last line is.
 from __future__ import annotations
 
 import hashlib
+import unicodedata
 import re
 from dataclasses import dataclass
 from functools import lru_cache
@@ -434,18 +435,28 @@ def fit_cover_letter(subject: str, body: str, name: str, path: Path | None = Non
 
 # --------------------------------------------------------------- both files
 
+def material_file_names(owner_name: str) -> tuple[str, str]:
+    """File names for the resume and cover letter, prefixed with the owner's name
+    so they are ready to upload to an application form as they are."""
+    plain = unicodedata.normalize("NFKD", owner_name).encode("ascii", "ignore").decode()
+    slug = re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")
+    prefix = f"{slug}_" if slug else ""
+    return f"{prefix}resume.pdf", f"{prefix}cover-letter.pdf"
+
+
 def render_material_files(
     resume: ResumeDocument, cover_letter_subject: str, cover_letter_body: str, pick_folder: Path,
 ) -> MaterialFiles:
-    """Write resume.pdf and cover_letter.pdf into the pick's folder.
+    """Write the resume and cover letter PDFs into the pick's folder.
 
     One version is kept: a revision replaces the files that were there. Each
     file is drawn beside its destination and swapped in whole, so a failed
     render leaves the previous one intact.
     """
     pick_folder.mkdir(parents=True, exist_ok=True)
-    resume_path = (pick_folder / "resume.pdf").resolve()
-    cover_letter_path = (pick_folder / "cover_letter.pdf").resolve()
+    resume_name, cover_letter_name = material_file_names(resume.name)
+    resume_path = (pick_folder / resume_name).resolve()
+    cover_letter_path = (pick_folder / cover_letter_name).resolve()
     drafts = [resume_path.with_suffix(".pdf.tmp"), cover_letter_path.with_suffix(".pdf.tmp")]
     try:
         fit_resume(resume, drafts[0])
