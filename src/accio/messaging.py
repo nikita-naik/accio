@@ -36,6 +36,8 @@ from accio.tailoring import (
     revise_answers,
     revise_cover_letter,
     revise_resume,
+    append_confirmed_facts,
+    read_resume_archive,
     tailor_top_pick,
     with_attention_summary,
 )
@@ -298,8 +300,13 @@ CLASSIFICATION_TOOL = {
             },
             "edit_target": {
                 "type": "string",
-                "enum": ["resume", "cover_letter", "answers", ""],
-                "description": "Which material the feedback is about, only when category is 'edit'; empty string otherwise.",
+                "enum": ["resume", "cover_letter", "answers", "materials", ""],
+                "description": (
+                    "Which material the feedback is about, only when category is 'edit'; empty string otherwise. "
+                    "Use 'materials' when it applies to both the resume and the cover letter, or when it does not "
+                    "name a document (for example new information about the applicant). Use 'answers' only for "
+                    "feedback about the application-question answers."
+                ),
             },
             "feedback": {
                 "type": "string",
@@ -309,8 +316,17 @@ CLASSIFICATION_TOOL = {
                 "type": "integer",
                 "description": "0-based index into the backlog list named in the prompt, only when category is 'backlog_reference'; -1 otherwise.",
             },
+            "facts": {
+                "type": "array",
+                "description": (
+                    "Lasting facts the user states about themselves in this reply, each as one first-person "
+                    "sentence (for example 'I am a British citizen.' or 'I have written PRDs.'). Only facts that "
+                    "would be true for any application, not instructions about this one. Empty if none."
+                ),
+                "items": {"type": "string"},
+            },
         },
-        "required": ["category", "edit_target", "feedback", "backlog_index"],
+        "required": ["category", "edit_target", "feedback", "backlog_index", "facts"],
         "additionalProperties": False,
     },
 }
@@ -337,8 +353,10 @@ def build_classification_prompt(message_text: str, context: str) -> str:
         "clearly about one of those entries rather than whatever is pending, use "
         f"'backlog_reference' with that entry's index. {hold_instruction}Use 'ambiguous' "
         "whenever it isn't clearly an approval, a rejection, specific editing feedback, "
-        "a backlog reference, or (when offered) a hold -- never guess. Call the "
-        "classify_reply tool exactly once."
+        "a backlog reference, or (when offered) a hold -- never guess. For editing "
+        "feedback, use 'materials' as the target when it applies to both the resume and the "
+        "cover letter or names neither. List under facts anything lasting the user states "
+        "about themselves. Call the classify_reply tool exactly once."
     )
 
 
@@ -373,6 +391,7 @@ def classify_reply(
         "edit_target": raw["edit_target"] if category == "edit" else "",
         "feedback": raw["feedback"] if category == "edit" else "",
         "backlog_index": raw["backlog_index"] if category == "backlog_reference" else -1,
+        "facts": [" ".join(fact.split()) for fact in raw.get("facts", []) if fact.strip()],
     }
 
 
@@ -400,7 +419,10 @@ _REVISION_REPLY_LINE = "Reply: approve / reject / or tell me what else to change
 # Without the materials in the text, a silently dropped attachment would
 # otherwise be invisible to the reader.
 _ATTACHMENTS_LINE = "Attached: resume.pdf and cover_letter.pdf. If they're missing, tell me."
-_EDIT_TARGET_NAMES = {"resume": "resume", "cover_letter": "cover letter", "answers": "answers"}
+_EDIT_TARGET_NAMES = {
+    "resume": "resume", "cover_letter": "cover letter", "answers": "answers",
+    "materials": "resume and cover letter",
+}
 
 
 _OTHER_LOCATIONS_SHOWN = 5
@@ -495,11 +517,27 @@ def format_backlog_offer_message_from_entry(entry: BacklogEntry, baseline: Resum
     )
 
 
+def _facts_block(saved_facts: list[str]) -> str | None:
+    if not saved_facts:
+        return None
+    return "Noted for future applications:\n" + "\n".join(f"- {fact}" for fact in saved_facts)
+
+
+def format_no_change_message(saved_facts: list[str]) -> str:
+    return _join_blocks(
+        "That didn't change anything in the documents, so I haven't resent them. "
+        "Tell me what to change and in which document: the resume, the cover letter, or both.",
+        _facts_block(saved_facts),
+    )
+
+
 def format_revision_message(
     posting: JobPosting, materials: TailoredMaterials, edit_target: str, baseline: ResumeDocument | None = None,
+    saved_facts: list[str] | None = None,
 ) -> str:
     return _join_blocks(
         f"Updated {_EDIT_TARGET_NAMES[edit_target]} for {posting.title} at {posting.company}",
+        _facts_block(saved_facts or []),
         _attention_block(materials), _titles_block(materials, baseline),
         _answers_block(materials), _REVISION_REPLY_LINE, _ATTACHMENTS_LINE,
     )
@@ -607,6 +645,7 @@ def _files_exist(files: MaterialFiles | None) -> bool:
 
 DEFAULT_BASELINE_PATH = Path("data/baseline-resume.json")
 DEFAULT_VOICE_SAMPLES_DIR = Path("data/voice-samples")
+DEFAULT_FACTS_PATH = Path("data/confirmed-facts.md")
 
 
 def _render(materials: TailoredMaterials, pick_folder: Path) -> MaterialFiles:
@@ -685,6 +724,7 @@ def run_send_step(
     baseline_path: Path | None = None,
     voice_samples_dir: Path | None = None,
     summary_api_call: Callable[[str, str], object] | None = None,
+    facts_path: Path | None = None,
 ) -> None:
     state = load_state(state_path)
     if state.pending is not None:
@@ -709,6 +749,7 @@ def run_send_step(
         baseline_path or DEFAULT_BASELINE_PATH, voice_samples_dir or DEFAULT_VOICE_SAMPLES_DIR,
         resume_api_call=resume_api_call, cover_letter_api_call=cover_letter_api_call,
         answers_api_call=answers_api_call, summary_api_call=summary_api_call,
+        facts_path=facts_path or DEFAULT_FACTS_PATH,
     )
     baseline = _baseline_or_none(baseline_path)
 
@@ -773,6 +814,7 @@ def run_check_replies_step(
     baseline_path: Path | None = None,
     voice_samples_dir: Path | None = None,
     summary_api_call: Callable[[str, str], object] | None = None,
+    facts_path: Path | None = None,
 ) -> None:
     now = _utc_iso(now)
     state = load_state(state_path)
@@ -794,6 +836,7 @@ def run_check_replies_step(
     baseline = _baseline_or_none(baseline_path)
     baseline_file = baseline_path or DEFAULT_BASELINE_PATH
     voice_dir = voice_samples_dir or DEFAULT_VOICE_SAMPLES_DIR
+    facts_file = facts_path or DEFAULT_FACTS_PATH
     context = _build_reply_context(state.pending, state.backlog)
     classification = classify_reply(latest["text"], context, api_call=classify_api_call)
     category = classification["category"]
@@ -857,7 +900,7 @@ def run_check_replies_step(
                     # pick stays pending and "reply again" retries the reject.
                     materials = tailor_top_pick(
                         next_candidate, resume_archive_path, answers_archive_path, baseline_file, voice_dir,
-                        summary_api_call=summary_api_call,
+                        summary_api_call=summary_api_call, facts_path=facts_file,
                     )
                     files = _render_for_posting(next_candidate.posting, materials, outbox, now)
                     # From here the next pick may reach the user's phone: if the
@@ -876,17 +919,21 @@ def run_check_replies_step(
                     state = replace(state, pending=None)
                     send_imessage(format_pool_exhausted_message(), recipient, send_call)
 
-            elif category == "edit" and classification["edit_target"] in ("resume", "cover_letter", "answers"):
+            elif category == "edit" and classification["edit_target"] in _EDIT_TARGET_NAMES:
                 posting = pending.posting
-                resume_archive = resume_archive_path.read_text()
+                # Anything lasting the owner said about themselves is saved first,
+                # so this revision and every later application can use it.
+                saved_facts = append_confirmed_facts(facts_file, classification.get("facts", []), now)
+                resume_archive = read_resume_archive(resume_archive_path, facts_file)
                 answers_archive = answers_archive_path.read_text()
                 materials = pending.materials
                 files = pending.files
                 feedback = classification["feedback"]
                 target = classification["edit_target"]
                 voice_samples = load_voice_samples(voice_dir)
-                revised_materials = None
-                if target == "resume":
+                revised_materials = materials
+                refetch_failed = False
+                if target in ("resume", "materials"):
                     # Without the baseline file, the pending resume itself carries
                     # the fixed parts (identity, dates, allowed titles).
                     revised = revise_resume(
@@ -894,38 +941,49 @@ def run_check_replies_step(
                         api_call=revise_resume_api_call,
                     )
                     revised, resume_notes = fit_resume_to_page(revised, posting, resume_archive, api_call=revise_resume_api_call)
-                    letter_notes = [note for note in materials.layout_notes if note.startswith("cover letter")]
-                    revised_materials = replace(materials, resume=revised, layout_notes=resume_notes + letter_notes)
-                elif target == "cover_letter":
+                    letter_notes = [note for note in revised_materials.layout_notes if note.startswith("cover letter")]
+                    revised_materials = replace(revised_materials, resume=revised, layout_notes=resume_notes + letter_notes)
+                if target in ("cover_letter", "materials"):
+                    # After the resume, so the letter is written against the revised one.
                     revised = revise_cover_letter(
-                        posting, resume_archive, answers_archive, materials.resume, materials.cover_letter_text,
+                        posting, resume_archive, answers_archive, revised_materials.resume, materials.cover_letter_text,
                         feedback, voice_samples, api_call=revise_cover_letter_api_call,
                     )
                     revised, letter_notes = fit_cover_letter_to_page(
-                        revised, materials.cover_letter_subject, materials.resume.name, posting, voice_samples,
+                        revised, materials.cover_letter_subject, revised_materials.resume.name, posting, voice_samples,
                         api_call=revise_cover_letter_api_call,
                     )
-                    resume_notes = [note for note in materials.layout_notes if not note.startswith("cover letter")]
-                    revised_materials = replace(materials, cover_letter_text=revised, layout_notes=resume_notes + letter_notes)
-                else:
+                    resume_notes = [note for note in revised_materials.layout_notes if not note.startswith("cover letter")]
+                    revised_materials = replace(revised_materials, cover_letter_text=revised, layout_notes=resume_notes + letter_notes)
+                if target == "answers":
                     from accio.applications import fetch_application_questions
                     questions = fetch_application_questions(posting)
                     if questions is None:
                         # None is a genuine fetch failure, not "zero questions" -- don't
                         # revise (that would wipe the drafted answers); keep them as-is.
+                        refetch_failed = True
                         send_imessage(format_answers_refetch_failed_message(), recipient, send_call)
-                    else:
+                    elif questions:
                         revised = revise_answers(
                             posting, questions, resume_archive, answers_archive,
                             materials.resume_text, materials.cover_letter_text,
                             materials.question_answers, feedback, api_call=revise_answers_api_call,
                         )
                         revised_materials = replace(materials, question_answers=revised)
-                if revised_materials is not None:
+                unchanged = (
+                    revised_materials.resume == materials.resume
+                    and revised_materials.cover_letter_text == materials.cover_letter_text
+                    and revised_materials.question_answers == materials.question_answers
+                )
+                if unchanged:
+                    # Never report an update that changed nothing.
+                    if not refetch_failed:
+                        send_imessage(format_no_change_message(saved_facts), recipient, send_call)
+                else:
                     materials = with_attention_summary(revised_materials, api_call=summary_api_call)
                     files = _rerender_pending(pending, materials, outbox, now)
                     send_materials_message(
-                        format_revision_message(posting, materials, target, _title_reference(baseline, materials.resume)),
+                        format_revision_message(posting, materials, target, _title_reference(baseline, materials.resume), saved_facts),
                         files, recipient, send_call, send_file_call, confirm_call,
                     )
                 state = replace(state, pending=replace(pending, materials=materials, files=files))
@@ -962,6 +1020,7 @@ def run_check_replies_step(
                     next_offer, resume_archive_path, answers_archive_path, baseline_file, voice_dir,
                     resume_api_call=promote_resume_api_call, cover_letter_api_call=promote_cover_letter_api_call,
                     answers_api_call=promote_answers_api_call, summary_api_call=summary_api_call,
+                    facts_path=facts_file,
                 )
                 files = _render_for_posting(next_offer.posting, offer_materials, outbox, now)
                 send_materials_message(format_backlog_offer_message(next_offer, offer_materials, _title_reference(baseline, offer_materials.resume)), files, recipient, send_call, send_file_call, confirm_call)
@@ -997,6 +1056,7 @@ def main() -> None:
     parser.add_argument("--state", type=Path, default=Path("data/messaging_state.json"))
     parser.add_argument("--baseline", type=Path, default=None, help="Your current resume as data (default: data/baseline-resume.json)")
     parser.add_argument("--voice-samples", type=Path, default=None, help="Folder of your own writing (default: data/voice-samples)")
+    parser.add_argument("--facts", type=Path, default=None, help="Facts you have confirmed in replies (default: data/confirmed-facts.md)")
     parser.add_argument(
         "--outbox", type=Path, default=None,
         help="Folder for outgoing PDFs (default: ~/Pictures/accio-outbox; Messages only delivers from under ~/Pictures)",
@@ -1012,12 +1072,12 @@ def main() -> None:
         run_send_step(
             args.targets, args.log, args.profile, args.resume_archive, args.answers_archive,
             args.state, recipient, outbox_dir=args.outbox,
-            baseline_path=args.baseline, voice_samples_dir=args.voice_samples,
+            baseline_path=args.baseline, voice_samples_dir=args.voice_samples, facts_path=args.facts,
         )
     else:
         run_check_replies_step(
             args.state, args.resume_archive, args.answers_archive, recipient, outbox_dir=args.outbox,
-            baseline_path=args.baseline, voice_samples_dir=args.voice_samples,
+            baseline_path=args.baseline, voice_samples_dir=args.voice_samples, facts_path=args.facts,
         )
 
 

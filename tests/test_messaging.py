@@ -455,7 +455,7 @@ def test_classify_reply_returns_edit_with_target_and_feedback():
 
     result = classify_reply("can you shorten the cover letter?", "Pending: Role at Co", api_call=fake_api_call)
 
-    assert result == {"category": "edit", "edit_target": "cover_letter", "feedback": "make it shorter", "backlog_index": -1}
+    assert result == {"category": "edit", "edit_target": "cover_letter", "feedback": "make it shorter", "backlog_index": -1, "facts": []}
 
 
 def test_classify_reply_returns_backlog_reference_with_index():
@@ -470,7 +470,7 @@ def test_classify_reply_returns_backlog_reference_with_index():
         api_call=fake_api_call,
     )
 
-    assert result == {"category": "backlog_reference", "edit_target": "", "feedback": "", "backlog_index": 1}
+    assert result == {"category": "backlog_reference", "edit_target": "", "feedback": "", "backlog_index": 1, "facts": []}
 
 
 def test_parse_classification_raises_when_no_tool_use_block():
@@ -488,7 +488,7 @@ def test_classify_reply_normalizes_fields_irrelevant_to_category():
 
     result = classify_reply("yes", "Pending: Role at Co", api_call=fake_api_call)
 
-    assert result == {"category": "approve", "edit_target": "", "feedback": "", "backlog_index": -1}
+    assert result == {"category": "approve", "edit_target": "", "feedback": "", "backlog_index": -1, "facts": []}
 
 
 def test_default_classification_api_call_uses_auto_tool_choice_and_strict_tool(monkeypatch):
@@ -1411,7 +1411,7 @@ def test_main_dispatches_send_action_with_recipient_and_default_paths(monkeypatc
     assert check_calls == []
     assert len(send_calls) == 1
     args, kwargs = send_calls[0]
-    assert kwargs == {"outbox_dir": None, "baseline_path": None, "voice_samples_dir": None}
+    assert kwargs == {"outbox_dir": None, "baseline_path": None, "voice_samples_dir": None, "facts_path": None}
     assert args == (
         Path("data/targets.yaml"),
         Path("data/applications_log.csv"),
@@ -1438,7 +1438,7 @@ def test_main_dispatches_check_replies_action_with_recipient_and_default_paths(m
     assert send_calls == []
     assert len(check_calls) == 1
     args, kwargs = check_calls[0]
-    assert kwargs == {"outbox_dir": None, "baseline_path": None, "voice_samples_dir": None}
+    assert kwargs == {"outbox_dir": None, "baseline_path": None, "voice_samples_dir": None, "facts_path": None}
     assert args == (
         Path("data/messaging_state.json"),
         Path("data/repository-resume.md"),
@@ -1659,7 +1659,7 @@ def test_classify_reply_returns_hold():
     def fake_api_call(system, prompt):
         return _FakeToolResponse(content=[_FakeToolUseBlock(_classification("hold", "resume", "x", 2))])
 
-    assert classify_reply("hold it", "Pending: Role at Co", api_call=fake_api_call) == _classification("hold")
+    assert classify_reply("hold it", "Pending: Role at Co", api_call=fake_api_call) == {**_classification("hold"), "facts": []}
 
 
 def test_run_check_replies_step_hold_on_backlog_offer_adds_to_backlog_and_promotes_next(tmp_path, monkeypatch):
@@ -2691,3 +2691,135 @@ def test_message_has_no_also_in_line_for_a_single_location():
 def test_backlog_offer_from_entry_lists_other_cities():
     entry = BacklogEntry(posting=replace(_posting("Role B"), other_locations=("Paris",)), materials=_materials(), added_at="2026-11-28T09:00:00+00:00")
     assert "Also in: Paris\n" in format_backlog_offer_message_from_entry(entry)
+
+
+# ---- edits that span documents, and facts the owner states
+
+def test_classification_tool_allows_a_materials_target_and_facts():
+    properties = messaging.CLASSIFICATION_TOOL["input_schema"]["properties"]
+    assert "materials" in properties["edit_target"]["enum"]
+    assert properties["facts"]["type"] == "array"
+    assert "facts" in messaging.CLASSIFICATION_TOOL["input_schema"]["required"]
+
+
+def test_classification_prompt_explains_materials_and_facts():
+    prompt = build_classification_prompt("i am a british citizen", "Pending: Role at Co")
+    assert "'materials'" in prompt and "facts" in prompt
+
+
+def test_classify_reply_returns_cleaned_facts():
+    response = _FakeToolResponse(content=[_FakeToolUseBlock({
+        "category": "edit", "edit_target": "materials", "feedback": "add PRD work",
+        "backlog_index": -1, "facts": ["  I have written PRDs. ", ""],
+    })])
+    result = classify_reply("x", "Pending: Role at Co", api_call=lambda s, p: response)
+    assert result["edit_target"] == "materials" and result["facts"] == ["I have written PRDs."]
+
+
+def test_classify_reply_tolerates_a_response_without_facts():
+    response = _FakeToolResponse(content=[_FakeToolUseBlock({"category": "approve", "edit_target": "", "feedback": "", "backlog_index": -1})])
+    assert classify_reply("yes", "Pending: Role at Co", api_call=lambda s, p: response)["facts"] == []
+
+
+def _classified_with_facts(monkeypatch, edit_target, facts, feedback="apply these"):
+    monkeypatch.setattr(
+        messaging_module, "classify_reply",
+        lambda text, context, api_call=None: {
+            "category": "edit", "edit_target": edit_target, "feedback": feedback, "backlog_index": -1, "facts": facts,
+        },
+    )
+
+
+def _run_edit(tmp_path, state_path, send_call, send_file_call=lambda p, r: None, **kwargs):
+    messaging.run_check_replies_step(
+        state_path, tmp_path / "resume.md", tmp_path / "answers.md", "user@example.com",
+        query_call=_one_reply("edit"), send_call=send_call, send_file_call=send_file_call, confirm_call=_no_confirm,
+        summary_api_call=lambda s, p: _FakeTextResponse(""), outbox_dir=tmp_path / "outbox",
+        facts_path=tmp_path / "facts.md", now="2026-11-29T10:00:00+00:00", **kwargs,
+    )
+
+
+def test_materials_edit_revises_resume_then_letter_and_resends_both(tmp_path, monkeypatch):
+    state_path, files = _save_pending_with_rendered_files(tmp_path)
+    events, send_call, send_file_call = _recorder()
+    _classified_with_facts(monkeypatch, "materials", [])
+    order = []
+    revised_resume = _resume_doc("REVISED BULLET")
+
+    def fake_revise_resume(posting, baseline, resume_archive, previous, feedback, api_call=None):
+        order.append("resume")
+        return revised_resume
+
+    def fake_revise_letter(posting, resume_archive, answers_archive, resume, previous, feedback, voice_samples, api_call=None):
+        order.append(("letter", resume.experience[0].bullets[0]))
+        return "REVISED LETTER"
+
+    monkeypatch.setattr(messaging, "revise_resume", fake_revise_resume)
+    monkeypatch.setattr(messaging, "revise_cover_letter", fake_revise_letter)
+    monkeypatch.setattr(messaging, "fit_resume_to_page", lambda doc, posting, archive, api_call=None: (doc, []))
+    monkeypatch.setattr(messaging, "fit_cover_letter_to_page", lambda body, subject, name, posting, voice, api_call=None: (body, []))
+    _write_archives(tmp_path)
+    _run_edit(tmp_path, state_path, send_call, send_file_call)
+    assert order == ["resume", ("letter", "REVISED BULLET")]
+    assert [e[0] for e in events] == ["text", "file", "file"]
+    assert events[0][1].startswith("Updated resume and cover letter for Top Pick at Anthropic")
+    pending = load_state(state_path).pending
+    assert pending.materials.resume == revised_resume and pending.materials.cover_letter_text == "REVISED LETTER"
+    assert pending.files != files and "REVISED BULLET" in _pdf_text(pending.files.resume_pdf)
+
+
+def test_facts_in_a_reply_are_saved_and_given_to_the_revision(tmp_path, monkeypatch):
+    state_path, _files = _save_pending_with_rendered_files(tmp_path)
+    texts = []
+    _classified_with_facts(monkeypatch, "resume", ["I am a British citizen.", "I have written PRDs."])
+    archives = []
+
+    def fake_revise_resume(posting, baseline, resume_archive, previous, feedback, api_call=None):
+        archives.append(resume_archive)
+        return _resume_doc("REVISED")
+
+    monkeypatch.setattr(messaging, "revise_resume", fake_revise_resume)
+    monkeypatch.setattr(messaging, "fit_resume_to_page", lambda doc, posting, archive, api_call=None: (doc, []))
+    _write_archives(tmp_path)
+    _run_edit(tmp_path, state_path, lambda t, r: texts.append(t))
+    saved = (tmp_path / "facts.md").read_text()
+    assert "- (2026-11-29) I am a British citizen.\n" in saved and "- (2026-11-29) I have written PRDs.\n" in saved
+    assert "I am a British citizen." in archives[0] and "settled facts" in archives[0]
+    assert "Noted for future applications:\n- I am a British citizen.\n- I have written PRDs." in texts[0]
+
+
+def test_an_edit_that_changes_nothing_says_so_and_sends_no_files(tmp_path, monkeypatch):
+    state_path, files = _save_pending_with_rendered_files(tmp_path)
+    events, send_call, send_file_call = _recorder()
+    _classified_with_facts(monkeypatch, "answers", [])
+    import accio.applications as applications_module
+    monkeypatch.setattr(applications_module, "fetch_application_questions", lambda posting: [])
+    _write_archives(tmp_path)
+    before = load_state(state_path).pending.materials
+    _run_edit(tmp_path, state_path, send_call, send_file_call)
+    assert [e[0] for e in events] == ["text"]
+    assert "didn't change anything" in events[0][1] and "Updated" not in events[0][1]
+    pending = load_state(state_path).pending
+    assert pending.files == files and pending.materials.question_answers == before.question_answers
+
+
+def test_send_step_passes_the_facts_file_to_tailoring(tmp_path, monkeypatch):
+    captured = {}
+
+    def fake_tailor(*args, **kwargs):
+        captured.update(kwargs)
+        return _materials()
+
+    monkeypatch.setattr(messaging, "run_pipeline", lambda *a, **k: [_scored()])
+    monkeypatch.setattr(messaging, "tailor_top_pick", fake_tailor)
+    messaging.run_send_step(
+        tmp_path / "t", tmp_path / "l", tmp_path / "p", tmp_path / "r", tmp_path / "a",
+        tmp_path / "state.json", "user@example.com",
+        send_call=lambda t, r: None, send_file_call=lambda p, r: None, confirm_call=_no_confirm,
+        outbox_dir=tmp_path / "outbox", facts_path=tmp_path / "facts.md",
+    )
+    assert captured["facts_path"] == tmp_path / "facts.md"
+
+
+def test_default_facts_file_is_redirected_in_tests():
+    assert not messaging.DEFAULT_FACTS_PATH.exists() and messaging.DEFAULT_FACTS_PATH.parts[0] != "data"

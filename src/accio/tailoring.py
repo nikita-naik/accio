@@ -872,6 +872,48 @@ def with_attention_summary(
     )
 
 
+# ------------------------------------------------- facts the owner confirmed
+
+_FACTS_HEADING = (
+    "\n\n## Confirmed by the applicant\n"
+    "These statements were made directly by the applicant. They are settled facts and "
+    "take precedence over any GAP tag elsewhere in this archive.\n"
+)
+
+
+def read_resume_archive(resume_archive_path: Path, facts_path: Path | None = None) -> str:
+    """The resume archive, followed by anything the owner has since confirmed."""
+    archive = resume_archive_path.read_text()
+    if facts_path is None or not facts_path.exists():
+        return archive
+    facts = facts_path.read_text().strip()
+    return archive + _FACTS_HEADING + facts if facts else archive
+
+
+def _fact_text(line: str) -> str:
+    return re.sub(r"^-\s*(\(\d{4}-\d{2}-\d{2}\)\s*)?", "", line.strip())
+
+
+def append_confirmed_facts(facts_path: Path, facts: list[str], today: str) -> list[str]:
+    """Save facts the owner stated, so every later application can use them.
+
+    Returns the ones that were new.
+    """
+    existing = facts_path.read_text() if facts_path.exists() else ""
+    known = {_fact_text(line).casefold() for line in existing.splitlines() if line.strip()}
+    added = []
+    for fact in facts:
+        fact = " ".join(fact.split())
+        if fact and fact.casefold() not in known:
+            known.add(fact.casefold())
+            added.append(fact)
+    if added:
+        facts_path.parent.mkdir(parents=True, exist_ok=True)
+        prefix = existing if existing.endswith("\n") or not existing else existing + "\n"
+        facts_path.write_text(prefix + "".join(f"- ({today[:10]}) {fact}\n" for fact in added))
+    return added
+
+
 # ------------------------------------------------------------ orchestration
 
 def tailor_top_pick(
@@ -884,10 +926,11 @@ def tailor_top_pick(
     cover_letter_api_call: Callable[[str, str], object] | None = None,
     answers_api_call: Callable[[str, str], object] | None = None,
     summary_api_call: Callable[[str, str], object] | None = None,
+    facts_path: Path | None = None,
 ) -> TailoredMaterials:
     posting = top_pick.posting
     baseline = load_baseline(baseline_path)
-    resume_archive = resume_archive_path.read_text()
+    resume_archive = read_resume_archive(resume_archive_path, facts_path)
     answers_archive = answers_archive_path.read_text()
     voice_samples = load_voice_samples(voice_samples_dir)
 

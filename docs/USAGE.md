@@ -66,7 +66,12 @@ delivered and warns you if it cannot confirm it.
 records the decision. *Reject* tailors and sends the next-best role from
 that day. An *edit request* regenerates the material, refits it to the
 page, and resends both PDFs as a new version; files already sent are never
-overwritten. *Hold* puts a role in your backlog, and naming a backlog role
+overwritten. An edit can apply to the resume, the cover letter, or
+both at once; when it changes nothing, the reply says so instead of
+resending. If your reply states something lasting about you ("I am a
+British citizen", "I have written PRDs"), that fact is saved to
+`data/confirmed-facts.md` and used in every later application, so the same
+gap does not come back. *Hold* puts a role in your backlog, and naming a backlog role
 brings it back. Anything unclear gets a clarifying question, not a guess.
 
 ## Setup
@@ -89,6 +94,7 @@ Real data lives in `data/`, which is gitignored. Copy each file from
 | `repository-application-answers.md` | Answers you have given to application questions before |
 | `baseline-resume.json` | Your current resume as structured data, with the job titles you allow per role |
 | `voice-samples/` | One or more `.md` or `.txt` files of your own writing |
+| `confirmed-facts.md` | Facts you have confirmed, one per line; Accio appends to it from your replies |
 
 Then create `.env` in the repository root:
 

@@ -786,3 +786,53 @@ def test_attention_facts_count_gaps_with_no_place_on_the_page():
     facts = attention_facts(materials)
     assert facts["gaps"]["requirements"] == ["Paris relocation", "French work authorisation"] and gap_total(facts) == 2
     assert fallback_attention_summary(facts) == "2 gaps in the requirements."
+
+
+# ---- facts the owner has confirmed
+
+def test_read_resume_archive_appends_confirmed_facts_as_settled(tmp_path):
+    archive = tmp_path / "resume.md"
+    archive.write_text("ARCHIVE BODY\n[GAP: work authorisation unknown]")
+    facts = tmp_path / "facts.md"
+    facts.write_text("- (2026-11-28) I am a British citizen.\n")
+    text = tailoring.read_resume_archive(archive, facts)
+    assert text.startswith("ARCHIVE BODY") and "I am a British citizen." in text
+    assert "settled facts" in text and "take precedence over any GAP" in text
+
+
+def test_read_resume_archive_without_a_facts_file_is_just_the_archive(tmp_path):
+    archive = tmp_path / "resume.md"
+    archive.write_text("ARCHIVE BODY")
+    assert tailoring.read_resume_archive(archive, tmp_path / "none.md") == "ARCHIVE BODY"
+    assert tailoring.read_resume_archive(archive, None) == "ARCHIVE BODY"
+
+
+def test_append_confirmed_facts_dates_new_facts_and_skips_known_ones(tmp_path):
+    facts = tmp_path / "facts.md"
+    added = tailoring.append_confirmed_facts(facts, ["I am a British citizen.", "  "], "2026-11-28")
+    again = tailoring.append_confirmed_facts(facts, ["i am a british citizen.", "I have written PRDs."], "2026-11-29")
+    assert added == ["I am a British citizen."] and again == ["I have written PRDs."]
+    assert facts.read_text() == "- (2026-11-28) I am a British citizen.\n- (2026-11-29) I have written PRDs.\n"
+
+
+def test_tailor_top_pick_gives_confirmed_facts_to_the_model(tmp_path, monkeypatch):
+    resume_path, answers_path, baseline_path, voice = _write_inputs(tmp_path)
+    (tmp_path / "facts.md").write_text("- (2026-11-28) I am a British citizen.\n")
+    _patch_clean_layout(monkeypatch)
+    monkeypatch.setattr(tailoring, "fetch_application_questions", lambda posting: [])
+    prompts = []
+
+    def resume_call(system, prompt):
+        prompts.append(prompt)
+        return _tool_response(_edit())
+
+    def letter_call(system, prompt):
+        prompts.append(prompt)
+        return _FakeTextResponse("Letter.")
+
+    tailor_top_pick(
+        _scored_posting(), resume_path, answers_path, baseline_path, voice,
+        resume_api_call=resume_call, cover_letter_api_call=letter_call,
+        summary_api_call=lambda s, p: _FakeTextResponse(""), facts_path=tmp_path / "facts.md",
+    )
+    assert all("I am a British citizen." in prompt for prompt in prompts) and len(prompts) == 2

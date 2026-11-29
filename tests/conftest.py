@@ -44,4 +44,5 @@ def _block_real_anthropic_api_calls(monkeypatch, tmp_path):
     # Tests must never read the owner's real resume or writing samples.
     monkeypatch.setattr(accio.messaging, "DEFAULT_BASELINE_PATH", tmp_path / "no-baseline" / "baseline-resume.json")
     monkeypatch.setattr(accio.messaging, "DEFAULT_VOICE_SAMPLES_DIR", tmp_path / "no-voice-samples")
+    monkeypatch.setattr(accio.messaging, "DEFAULT_FACTS_PATH", tmp_path / "no-facts" / "confirmed-facts.md")
     monkeypatch.setattr(accio.messaging, "_default_classification_api_call", _blocked_api_call)
