@@ -2053,7 +2053,7 @@ def test_run_send_step_sends_pdfs_and_records_their_paths(tmp_path, monkeypatch)
     assert events[1:] == [("file", "resume.pdf"), ("file", "cover_letter.pdf")]
     files = load_state(tmp_path / "state.json").pending.files
     assert Path(files.resume_pdf).exists() and Path(files.cover_letter_pdf).exists()
-    pick_folder = Path(files.resume_pdf).parent.parent
+    pick_folder = Path(files.resume_pdf).parent
     assert pick_folder.parent == tmp_path / "outbox"
     assert pick_folder.name.startswith("2026-11-29-anthropic-solutions-architect-")
 
@@ -2102,11 +2102,9 @@ def test_cover_letter_edit_resends_both_files_and_leaves_resume_content_unchange
     assert [e[0] for e in events] == ["text", "file", "file"]
     assert events[0][1].startswith("Updated cover letter for ")
     after = load_state(state_path).pending.files
-    assert after != files
-    assert Path(after.resume_pdf).parent.parent == Path(files.resume_pdf).parent.parent
+    assert after == files  # one version: the revision replaces the files in place
     assert _pdf_text(after.resume_pdf) == resume_before
     assert "REVISED LETTER" in _pdf_text(after.cover_letter_pdf)
-    assert "REVISED LETTER" not in _pdf_text(files.cover_letter_pdf)  # what was shown before is untouched
 
 
 def test_approve_records_paths_to_pdfs_that_exist(tmp_path, monkeypatch):
@@ -2178,7 +2176,7 @@ def test_reject_cascade_sends_pdfs_for_the_next_candidate(tmp_path, monkeypatch)
     assert [e[0] for e in events] == ["text", "file", "file"]
     pending = load_state(state_path).pending
     assert pending.posting.title == "Next Candidate"
-    assert "next-candidate" in Path(pending.files.resume_pdf).parent.parent.name
+    assert "next-candidate" in Path(pending.files.resume_pdf).parent.name
     assert pending.files != files
 
 
@@ -2578,7 +2576,7 @@ def test_resume_edit_is_refitted_and_resummarised_before_resend(tmp_path, monkey
     assert "Needs your attention (1 gap): Pricing depth is unsupported." in events[0][1]
     pending = load_state(state_path).pending
     assert pending.materials.resume == revised and pending.materials.layout_notes == ["1 line still ends short"]
-    assert "REVISED BULLET" in _pdf_text(pending.files.resume_pdf) and pending.files != files
+    assert "REVISED BULLET" in _pdf_text(pending.files.resume_pdf) and pending.files == files
 
 
 def test_cover_letter_edit_is_refitted_before_resend(tmp_path, monkeypatch):
@@ -2765,7 +2763,7 @@ def test_materials_edit_revises_resume_then_letter_and_resends_both(tmp_path, mo
     assert events[0][1].startswith("Updated resume and cover letter for Top Pick at Anthropic")
     pending = load_state(state_path).pending
     assert pending.materials.resume == revised_resume and pending.materials.cover_letter_text == "REVISED LETTER"
-    assert pending.files != files and "REVISED BULLET" in _pdf_text(pending.files.resume_pdf)
+    assert pending.files == files and "REVISED BULLET" in _pdf_text(pending.files.resume_pdf)
 
 
 def test_facts_in_a_reply_are_saved_and_given_to_the_revision(tmp_path, monkeypatch):

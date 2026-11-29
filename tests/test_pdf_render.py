@@ -287,11 +287,12 @@ def test_render_material_files_writes_exactly_named_pdfs(tmp_path):
     assert "Jane Doe" in _pdf_text(files.resume_pdf) and "Dear Hiring Team," in _pdf_text(files.cover_letter_pdf)
 
 
-def test_render_material_files_writes_a_new_version_each_time(tmp_path):
+def test_render_material_files_keeps_only_the_latest_version(tmp_path):
     first = render_material_files(_doc(), "Subject: X", "First body.", tmp_path / "pick")
     second = render_material_files(_doc(), "Subject: X", "Second body.", tmp_path / "pick")
-    assert first != second
-    assert "First body." in _pdf_text(first.cover_letter_pdf) and "Second body." in _pdf_text(second.cover_letter_pdf)
+    assert first == second and Path(second.resume_pdf).parent == (tmp_path / "pick").resolve()
+    assert "Second body." in _pdf_text(second.cover_letter_pdf)
+    assert sorted(f.name for f in (tmp_path / "pick").iterdir()) == ["cover_letter.pdf", "resume.pdf"]
 
 
 def test_layout_report_is_a_plain_value():

@@ -682,9 +682,9 @@ def _files_for_entry(entry: BacklogEntry, outbox_dir: Path, now: str) -> Materia
 
 
 def _rerender_pending(pending: PendingDecision, materials: TailoredMaterials, outbox_dir: Path, now: str) -> MaterialFiles:
-    # A new version in the pick's folder; the PDFs already sent are left untouched.
+    # Replaces the PDFs in the pick's folder: only the latest version is kept.
     if pending.files is not None:
-        return _render(materials, Path(pending.files.resume_pdf).parent.parent)
+        return _render(materials, Path(pending.files.resume_pdf).parent)
     return _render_for_posting(pending.posting, materials, outbox_dir, now)
 
 
@@ -982,10 +982,16 @@ def run_check_replies_step(
                 else:
                     materials = with_attention_summary(revised_materials, api_call=summary_api_call)
                     files = _rerender_pending(pending, materials, outbox, now)
-                    send_materials_message(
-                        format_revision_message(posting, materials, target, _title_reference(baseline, materials.resume), saved_facts),
-                        files, recipient, send_call, send_file_call, confirm_call,
-                    )
+                    try:
+                        send_materials_message(
+                            format_revision_message(posting, materials, target, _title_reference(baseline, materials.resume), saved_facts),
+                            files, recipient, send_call, send_file_call, confirm_call,
+                        )
+                    except Exception:
+                        # The revision never reached the owner, and only one version is
+                        # kept on disk: put back the PDFs they last saw.
+                        _rerender_pending(pending, pending.materials, outbox, now)
+                        raise
                 state = replace(state, pending=replace(pending, materials=materials, files=files))
 
             else:

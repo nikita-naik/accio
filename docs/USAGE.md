@@ -66,8 +66,8 @@ delivered and warns you if it cannot confirm it.
 **Replies.** `check-replies` reads your reply and classifies it. *Approve*
 records the decision. *Reject* tailors and sends the next-best role from
 that day. An *edit request* regenerates the material, refits it to the
-page, and resends both PDFs as a new version; files already sent are never
-overwritten. An edit can apply to the resume, the cover letter, or
+page, and resends both PDFs. Only the latest version of each is kept: a
+revision replaces the files in the pick's folder. An edit can apply to the resume, the cover letter, or
 both at once; when it changes nothing, the reply says so instead of
 resending. If your reply states something lasting about you ("I am a
 British citizen", "I have written PRDs"), that fact is saved to
@@ -133,7 +133,7 @@ ranked roles to print, default 5). The messaging command also takes:
 - `--state` (default `data/messaging_state.json`): the pending decision,
   backlog and approvals.
 - `--outbox` (default `~/Pictures/accio-outbox/`): where PDFs are written,
-  one versioned folder per pick. Keep it under `~/Pictures`: Messages
+  one folder per pick, holding the latest resume and cover letter. Keep it under `~/Pictures`: Messages
   silently drops scripted attachments sent from folders it cannot read,
   including this repository's `data/` folder.
 

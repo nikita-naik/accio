@@ -437,19 +437,22 @@ def fit_cover_letter(subject: str, body: str, name: str, path: Path | None = Non
 def render_material_files(
     resume: ResumeDocument, cover_letter_subject: str, cover_letter_body: str, pick_folder: Path,
 ) -> MaterialFiles:
-    """Write resume.pdf and cover_letter.pdf into a new version subfolder.
+    """Write resume.pdf and cover_letter.pdf into the pick's folder.
 
-    Nothing already rendered is ever overwritten, so paths recorded for an
-    earlier message or an approval keep pointing at exactly what was sent.
+    One version is kept: a revision replaces the files that were there. Each
+    file is drawn beside its destination and swapped in whole, so a failed
+    render leaves the previous one intact.
     """
     pick_folder.mkdir(parents=True, exist_ok=True)
-    version = 1
-    while (pick_folder / f"v{version}").exists():
-        version += 1
-    folder = pick_folder / f"v{version}"
-    folder.mkdir()
-    resume_path = (folder / "resume.pdf").resolve()
-    cover_letter_path = (folder / "cover_letter.pdf").resolve()
-    fit_resume(resume, resume_path)
-    fit_cover_letter(cover_letter_subject, cover_letter_body, resume.name, cover_letter_path)
+    resume_path = (pick_folder / "resume.pdf").resolve()
+    cover_letter_path = (pick_folder / "cover_letter.pdf").resolve()
+    drafts = [resume_path.with_suffix(".pdf.tmp"), cover_letter_path.with_suffix(".pdf.tmp")]
+    try:
+        fit_resume(resume, drafts[0])
+        fit_cover_letter(cover_letter_subject, cover_letter_body, resume.name, drafts[1])
+        drafts[0].replace(resume_path)
+        drafts[1].replace(cover_letter_path)
+    finally:
+        for draft in drafts:
+            draft.unlink(missing_ok=True)
     return MaterialFiles(resume_pdf=str(resume_path), cover_letter_pdf=str(cover_letter_path))
