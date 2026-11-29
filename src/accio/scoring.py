@@ -41,6 +41,24 @@ HISTORICAL_BOOTSTRAP_KEYWORDS: dict[str, float] = {
     "solutions": 2.0,
 }
 
+# The two tables above reward overlapping words ("deployment", "solutions"),
+# so they are combined into one: each phrase keeps its larger weight, and a
+# posting earns only the single largest positive phrase (penalties add up).
+ROLE_KEYWORDS: dict[str, float] = {
+    phrase: max(
+        DOMAIN_PREFERENCE_KEYWORDS.get(phrase, float("-inf")),
+        HISTORICAL_BOOTSTRAP_KEYWORDS.get(phrase, float("-inf")),
+    )
+    for phrase in {**DOMAIN_PREFERENCE_KEYWORDS, **HISTORICAL_BOOTSTRAP_KEYWORDS}
+}
+
+# One shared credit for "is this the kind of role I'm after": a configured
+# title, or failing that a configured department. A title match is worth
+# more than any single keyword (max 4.0), so a real title match always
+# beats a bare keyword match.
+TITLE_MATCH_CREDIT = 5.0
+DEPARTMENT_MATCH_CREDIT = 1.0
+
 
 def _contains_word(text: str, phrase: str) -> bool:
     # Casefold both sides: callers pass already-lowercase keywords (domain/
@@ -64,9 +82,8 @@ def score_posting(
     today: date,
     current_seniority_keyword: str = "senior",
 ) -> ScoredPosting:
-    text = f"{posting.title} {posting.department}"
-
     list_score = _list_match_score(posting, targets)
+    role_match_score, role_match_kind, unmatched_title = _role_match(posting, targets)
     location_tier = classify_location(posting.location, targets.location_rules)
     location_score = location_adjustment(location_tier, targets.location_rules)
     title_level = _seniority_level(posting.title)
@@ -78,8 +95,7 @@ def score_posting(
     else:
         baseline_level = _seniority_level(current_seniority_keyword) or 0
         seniority_delta = title_level - baseline_level
-    domain_score = _keyword_score(text, DOMAIN_PREFERENCE_KEYWORDS)
-    bootstrap_score = _keyword_score(text, HISTORICAL_BOOTSTRAP_KEYWORDS)
+    keyword_score = _role_keyword_score(unmatched_title, posting.department)
     freshness_score = _freshness_score(posting.posted_date, today)
     compensation_score = _compensation_score(
         posting.compensation_text, targets.minimum_compensation
@@ -87,24 +103,24 @@ def score_posting(
 
     total = (
         list_score
+        + role_match_score
         + location_score
         + seniority_delta
-        + domain_score
-        + bootstrap_score
+        + keyword_score
         + freshness_score
         + compensation_score
     )
 
     reasons = [
         f"list match: {list_score:+.1f}",
+        f"role match: {role_match_score:+.1f} ({role_match_kind})",
         *(
             [f"location priority ({location_tier}): {location_score:+.1f}"]
             if targets.location_rules is not None
             else []
         ),
         f"seniority step: {seniority_delta:+d}",
-        f"domain preference: {domain_score:+.1f}",
-        f"historical conversion signal: {bootstrap_score:+.1f}",
+        f"role keywords: {keyword_score:+.1f}",
         f"freshness: {freshness_score:+.1f}",
         f"compensation: {compensation_score:+.1f}",
     ]
@@ -141,41 +157,62 @@ def _list_match_score(posting: JobPosting, targets: TargetConfig) -> float:
         score += 3.0
     if _matches_any(posting.location, targets.locations):
         score += 1.0
-    if _matches_any(posting.title, targets.titles) or _matches_any(
-        posting.department, targets.departments
-    ):
-        score += 2.0
     return score
+
+
+def _role_match(posting: JobPosting, targets: TargetConfig) -> tuple[float, str, str]:
+    """(credit, what matched, the title with any matched configured titles
+    removed). Keywords are then looked for only in what is left of the
+    title, so a word already credited by the title match is not credited
+    again."""
+    remainder = posting.title
+    matched = False
+    for title in sorted(targets.titles, key=len, reverse=True):
+        pattern = re.compile(rf"\b{re.escape(title.casefold())}\b", re.IGNORECASE)
+        if pattern.search(remainder):
+            matched = True
+            remainder = pattern.sub(" ", remainder)
+    if matched:
+        return TITLE_MATCH_CREDIT, "title", remainder
+    if _matches_any(posting.department, targets.departments):
+        return DEPARTMENT_MATCH_CREDIT, "department", remainder
+    return 0.0, "none", remainder
+
+
+def _role_keyword_score(unmatched_title: str, department: str) -> float:
+    # Rewards come from the title only: a department is already credited by
+    # the department match. Penalties still look at both, so an
+    # "Advertising" department drags any title down.
+    rewards = [
+        weight for keyword, weight in ROLE_KEYWORDS.items()
+        if weight > 0 and _contains_word(unmatched_title, keyword)
+    ]
+    penalties = [
+        weight for keyword, weight in ROLE_KEYWORDS.items()
+        if weight < 0 and _contains_word(f"{unmatched_title} {department}", keyword)
+    ]
+    return (max(rewards) if rewards else 0.0) + sum(penalties)
 
 
 def _matches_any(value: str, candidates: list[str]) -> bool:
     return any(_contains_word(value, candidate) for candidate in candidates)
 
 
-def _keyword_score(text: str, weights: dict[str, float]) -> float:
-    matched = [
-        weight for keyword, weight in weights.items()
-        if _contains_word(text, keyword)
-    ]
-    rewards = [w for w in matched if w > 0]
-    penalties = [w for w in matched if w < 0]
-    # Rewards take the max (overlapping positive keywords don't stack), but
-    # penalties are summed in separately so a negative/penalty keyword is
-    # never cancelled out by an unrelated positive match in the same text.
-    return (max(rewards) if rewards else 0.0) + sum(penalties)
-
-
 def _freshness_score(posted_date: date | None, today: date) -> float:
+    # Applying early matters: roles a few days old get far more recruiter
+    # attention. The widest swing (+3 to -1.5) stays below the default +5
+    # location bonus, so freshness reorders roles within a location tier
+    # without overturning the location order. Undated postings are neutral.
     if posted_date is None:
         return 0.0
     days_old = (today - posted_date).days
-    if days_old <= 2:
-        return 2.0
+    if days_old <= 3:
+        return 3.0
     if days_old <= 7:
-        return 1.0
-    if days_old <= 21:
+        return 1.5
+    if days_old <= 14:
         return 0.0
-    return -1.0
+    return -1.5
 
 
 # Wired but dormant: no Greenhouse/Lever fetcher currently populates
