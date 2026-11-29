@@ -93,3 +93,43 @@ def test_read_application_log_short_row_defaults_to_empty_string_not_none(
     assert entry.location == ""
     # Must not crash on downstream string operations.
     assert entry.status.strip().casefold() == ""
+
+
+# ---- applications that have gone quiet
+
+from datetime import date
+
+from accio.applications_log import LoggedApplication, format_stale_report, stale_applications
+
+
+def _logged(company, status, applied):
+    return LoggedApplication("Role", company, status, applied, "", "", "London")
+
+
+def test_stale_applications_are_submitted_ones_older_than_the_cutoff_oldest_first():
+    log = [
+        _logged("Fresh", "Application submitted", "20/11/2026"),
+        _logged("Old", "application submitted", "23/10/2026"),
+        _logged("Older", "Application submitted", " 01/10/2026 "),
+        _logged("Exactly", "Application submitted", "31/10/2026"),
+        _logged("Answered", "Rejected", "01/09/2026"),
+        _logged("Talking", "Introductory call", "01/09/2026"),
+    ]
+    stale = stale_applications(log, today=date(2026, 11, 28), weeks=4)
+    assert [(a.company, days) for a, days in stale] == [("Older", 58), ("Old", 36), ("Exactly", 28)]
+
+
+def test_stale_applications_skips_rows_without_a_readable_date():
+    log = [_logged("NoDate", "Application submitted", ""), _logged("Odd", "Application submitted", "last week")]
+    assert stale_applications(log, today=date(2026, 11, 28)) == []
+
+
+def test_stale_report_names_each_application_and_how_long_it_has_waited():
+    stale = [(_logged("Old", "Application submitted", "23/10/2026"), 36)]
+    report = format_stale_report(stale, weeks=4)
+    assert "1 application has had no reply for 4 weeks or more" in report
+    assert "Role at Old: applied 23/10/2026, 36 days ago" in report
+
+
+def test_stale_report_says_so_when_nothing_is_stale():
+    assert format_stale_report([], weeks=4) == "No application has been waiting 4 weeks or more."

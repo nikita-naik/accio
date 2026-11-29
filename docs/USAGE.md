@@ -137,6 +137,16 @@ ranked roles to print, default 5). The messaging command also takes:
   silently drops scripted attachments sent from folders it cannot read,
   including this repository's `data/` folder.
 
+## Applications gone quiet
+
+```
+python -m accio.applications_log
+```
+
+Lists every application still marked "Application submitted" four weeks or
+more after its date, oldest first, so you can mark it as assumed rejected.
+Use `--weeks` for a different cutoff and `--log` for a different file.
+
 ## Project layout
 
 - `src/accio/sourcing/`: one reader per job-board service.
