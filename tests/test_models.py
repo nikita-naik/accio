@@ -87,3 +87,36 @@ def test_job_posting_accepts_ats_id_fields():
 
     assert posting.ats_board_token == "stripe"
     assert posting.ats_job_id == "8172510"
+
+
+def _plain_posting(**extra) -> JobPosting:
+    return JobPosting(
+        source="greenhouse", company="Anthropic", title="Solutions Architect",
+        department="Solutions", location="London",
+        url="https://boards.greenhouse.io/anthropic/jobs/1",
+        posted_date=date(2026, 11, 26), **extra,
+    )
+
+
+def test_job_posting_other_locations_default_to_empty_tuple():
+    assert _plain_posting().other_locations == ()
+
+
+def test_job_posting_other_locations_are_stored_as_a_tuple():
+    posting = _plain_posting(other_locations=["Paris, France", "Dublin"])
+
+    assert posting.other_locations == ("Paris, France", "Dublin")
+    hash(posting)  # still usable as a dict key / set member
+
+
+def test_job_posting_other_locations_survive_state_round_trip():
+    """messaging_state persists postings with asdict + JobPosting(**data):
+    a merged role's other locations must come back intact and equal."""
+    from accio.messaging_state import _posting_from_dict, _posting_to_dict
+    import json
+
+    posting = _plain_posting(other_locations=("Paris, France",))
+    restored = _posting_from_dict(json.loads(json.dumps(_posting_to_dict(posting))))
+
+    assert restored == posting
+    assert _posting_from_dict(json.loads(json.dumps(_posting_to_dict(_plain_posting())))) == _plain_posting()

@@ -21,6 +21,14 @@ class JobPosting:
     # Greenhouse boards on a custom career-page domain).
     ats_board_token: str | None = None
     ats_job_id: str | None = None
+    # When the same role is posted in several cities, the pipeline keeps one
+    # posting and records the other cities here (see accio.shortlist).
+    other_locations: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        # Saved state reloads this as a JSON list; keep it a tuple so the
+        # posting stays hashable and equal to the one that was saved.
+        object.__setattr__(self, "other_locations", tuple(self.other_locations))
 
 
 @dataclass(frozen=True)

@@ -317,3 +317,64 @@ def test_scored_posting_relevance_tier_defaults_to_none():
     scored = score_posting(posting, targets, date(2026, 11, 27))
 
     assert scored.relevance_tier is None
+
+
+def _posting_in(location: str) -> JobPosting:
+    return JobPosting(
+        source="greenhouse", company="Anthropic", title="Solutions Architect",
+        department="Solutions", location=location,
+        url=f"https://example.com/{location}", posted_date=date(2026, 11, 26),
+    )
+
+
+def _targets_with_location_rules(**sizes) -> TargetConfig:
+    from dataclasses import replace
+
+    from accio.locations import LocationRules
+
+    return replace(
+        _targets(),
+        location_rules=LocationRules(
+            preferred=["Springfield"], low_priority=["Gotham"],
+            exclude_country="United States", **sizes,
+        ),
+    )
+
+
+def test_location_rules_add_bonus_for_preferred_and_penalty_for_low_priority():
+    plain = _targets()
+    ruled = _targets_with_location_rules()
+    today = date(2026, 11, 27)
+
+    for location, delta in (("Springfield", 5.0), ("Gotham", -5.0), ("Paris, France", 0.0)):
+        posting = _posting_in(location)
+        before = score_posting(posting, plain, today).score
+        after = score_posting(posting, ruled, today).score
+        assert after - before == delta, location
+
+
+def test_location_rule_sizes_come_from_config():
+    ruled = _targets_with_location_rules(preferred_bonus=2.0, low_priority_penalty=1.0)
+    plain = _targets()
+    today = date(2026, 11, 27)
+
+    preferred = _posting_in("Springfield")
+    low = _posting_in("Gotham")
+    assert score_posting(preferred, ruled, today).score - score_posting(preferred, plain, today).score == 2.0
+    assert score_posting(low, ruled, today).score - score_posting(low, plain, today).score == -1.0
+
+
+def test_location_rule_reason_is_recorded_but_never_last():
+    """messaging's "Why" line reads reasons[-1], so the location reason must
+    sit among the keyword reasons, not after them."""
+    scored = score_posting(_posting_in("Springfield"), _targets_with_location_rules(), date(2026, 11, 27))
+
+    assert "location priority (preferred): +5.0" in scored.reasons
+    assert scored.reasons[-1].startswith("compensation:")
+
+
+def test_no_location_rules_leaves_reasons_unchanged():
+    scored = score_posting(_posting_in("Springfield"), _targets(), date(2026, 11, 27))
+
+    assert not any(reason.startswith("location priority") for reason in scored.reasons)
+    assert len(scored.reasons) == 6

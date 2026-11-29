@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from accio.config import TargetConfig
+from accio.locations import classify_location, location_adjustment
 from accio.models import JobPosting
 
 SENIORITY_LADDER = [
@@ -66,6 +67,8 @@ def score_posting(
     text = f"{posting.title} {posting.department}"
 
     list_score = _list_match_score(posting, targets)
+    location_tier = classify_location(posting.location, targets.location_rules)
+    location_score = location_adjustment(location_tier, targets.location_rules)
     title_level = _seniority_level(posting.title)
     if title_level is None:
         # No ladder keyword in the title at all (e.g. a plain "Solutions
@@ -84,6 +87,7 @@ def score_posting(
 
     total = (
         list_score
+        + location_score
         + seniority_delta
         + domain_score
         + bootstrap_score
@@ -93,6 +97,11 @@ def score_posting(
 
     reasons = [
         f"list match: {list_score:+.1f}",
+        *(
+            [f"location priority ({location_tier}): {location_score:+.1f}"]
+            if targets.location_rules is not None
+            else []
+        ),
         f"seniority step: {seniority_delta:+d}",
         f"domain preference: {domain_score:+.1f}",
         f"historical conversion signal: {bootstrap_score:+.1f}",
