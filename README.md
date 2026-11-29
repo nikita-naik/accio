@@ -4,7 +4,9 @@
 
 Accio is a job-search agent I built for my own search. It finds roles worth
 applying to, drafts a tailored resume and cover letter for the best one, and
-sends them to me for approval. It never submits anything on its own.
+sends them to me for approval. Every draft is tailored from a canon of my
+experience that I wrote and maintain, so it can only say what that record
+supports. It never submits anything on its own.
 
 I built it because a careful application takes me about an hour, most of it
 spent on work a system can do well: finding the role, reading the
